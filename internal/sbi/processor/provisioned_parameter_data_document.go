@@ -13,7 +13,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
@@ -21,11 +20,10 @@ import (
 	"github.com/free5gc/util/metrics/sbi"
 )
 
-func (p *Processor) ModifyPpDataProcedure(c *gin.Context, collName string, ueId string, patchItem []models.PatchItem) {
+func (p *Processor) ModifyPpDataProcedure(c *gin.Context, ueId string, patchItem []models.PatchItem) {
 	var err error
 	var origValue, newValue map[string]interface{}
-	filter := bson.M{"ueId": ueId}
-	if origValue, newValue, err = p.PatchDataToDBAndNotify(collName, ueId, patchItem, filter); err != nil {
+	if origValue, newValue, err = p.db.PatchPpData(c.Request.Context(), ueId, patchItem); err != nil {
 		logger.DataRepoLog.Errorf("ModifyPpDataProcedure err: %+v", err)
 		pd := util.ProblemDetailsModifyNotAllowed("")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)

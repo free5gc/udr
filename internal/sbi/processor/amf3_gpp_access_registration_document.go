@@ -13,22 +13,19 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
-	"github.com/free5gc/util/mongoapi"
 )
 
 func (p *Processor) AmfContext3gppProcedure(
-	c *gin.Context, collName string, ueId string, patchItem []models.PatchItem,
+	c *gin.Context, ueId string, patchItem []models.PatchItem,
 ) {
 	var origValue, newValue map[string]interface{}
 	var err error
-	filter := bson.M{"ueId": ueId}
-	if origValue, newValue, err = p.PatchDataToDBAndNotify(collName, ueId, patchItem, filter); err != nil {
+	if origValue, newValue, err = p.db.PatchAmf3gppRegistration(c.Request.Context(), ueId, patchItem); err != nil {
 		logger.DataRepoLog.Errorf("AmfContext3gppProcedure err: %+v", err)
 		problemDetails := util.ProblemDetailsModifyNotAllowed("")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
@@ -40,22 +37,20 @@ func (p *Processor) AmfContext3gppProcedure(
 	c.Status(http.StatusNoContent)
 }
 
-func (p *Processor) CreateAmfContext3gppProcedure(c *gin.Context, collName string, ueId string,
+func (p *Processor) CreateAmfContext3gppProcedure(c *gin.Context, ueId string,
 	Amf3GppAccessRegistration models.Udr_DR_Amf3GppAccessRegistration,
 ) {
-	filter := bson.M{"ueId": ueId}
-	putData := util.ToBsonM(Amf3GppAccessRegistration)
+	putData := util.ToDocument(Amf3GppAccessRegistration)
 	putData["ueId"] = ueId
 
-	if _, err := mongoapi.RestfulAPIPutOne(collName, filter, putData); err != nil {
+	if err := p.db.PutAmf3gppRegistration(c.Request.Context(), ueId, putData); err != nil {
 		logger.DataRepoLog.Errorf("CreateAmfContext3gppProcedure err: %+v", err)
 	}
 	c.Status(http.StatusNoContent)
 }
 
-func (p *Processor) QueryAmfContext3gppProcedure(c *gin.Context, collName string, ueId string) {
-	filter := bson.M{"ueId": ueId}
-	data, pd := p.GetDataFromDB(collName, filter)
+func (p *Processor) QueryAmfContext3gppProcedure(c *gin.Context, ueId string) {
+	data, pd := dbResult(p.db.GetAmf3gppRegistration(c.Request.Context(), ueId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("QueryAmfContext3gppProcedure err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)

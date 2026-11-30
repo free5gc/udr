@@ -13,7 +13,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
@@ -22,13 +21,11 @@ import (
 )
 
 func (p *Processor) PatchOperSpecDataProcedure(
-	c *gin.Context, collName string, ueId string, patchItem []models.PatchItem,
+	c *gin.Context, ueId string, patchItem []models.PatchItem,
 ) {
 	var origValue, newValue map[string]interface{}
 	var err error
-
-	filter := bson.M{"ueId": ueId}
-	if origValue, newValue, err = p.PatchDataToDBAndNotify(collName, ueId, patchItem, filter); err != nil {
+	if origValue, newValue, err = p.db.PatchOperatorSpecificData(c.Request.Context(), ueId, patchItem); err != nil {
 		logger.DataRepoLog.Errorf("PatchOperSpecDataProcedure err: %+v", err)
 		pd := util.ProblemDetailsModifyNotAllowed("")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -39,9 +36,8 @@ func (p *Processor) PatchOperSpecDataProcedure(
 	c.Status(http.StatusNoContent)
 }
 
-func (p *Processor) QueryOperSpecDataProcedure(c *gin.Context, collName string, ueId string) {
-	filter := bson.M{"ueId": ueId}
-	data, pd := p.GetDataFromDB(collName, filter)
+func (p *Processor) QueryOperSpecDataProcedure(c *gin.Context, ueId string) {
+	data, pd := dbResult(p.db.GetOperatorSpecificData(c.Request.Context(), ueId))
 	// The key of the map is operator specific data element name and the value is the operator specific data of the UE.
 	if pd != nil {
 		logger.DataRepoLog.Errorf("QueryOperSpecDataProcedure err: %s", pd.Detail)

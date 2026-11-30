@@ -17,11 +17,11 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	udr_context "github.com/free5gc/udr/internal/context"
+	"github.com/free5gc/udr/internal/db"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
@@ -786,14 +786,13 @@ func (s *Server) HandleAmfContext3gpp(c *gin.Context) {
 	}
 
 	logger.DataRepoLog.Tracef("Handle AmfContext3gpp")
-	collName := "subscriptionData.contextData.amf3gppAccess"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().AmfContext3gppProcedure(c, collName, ueId, patchItemArray)
+	s.Processor().AmfContext3gppProcedure(c, ueId, patchItemArray)
 }
 
 // HTTPCreateAmfContext3gpp - To store the AMF context data of a UE using 3gpp access in the UDR
@@ -829,14 +828,13 @@ func (s *Server) HandleCreateAmfContext3gpp(c *gin.Context) {
 	}
 
 	logger.DataRepoLog.Tracef("Handle CreateAmfContext3gpp")
-	collName := "subscriptionData.contextData.amf3gppAccess"
 
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	s.Processor().CreateAmfContext3gppProcedure(c, collName, ueId, amf3GppAccessRegistration)
+	s.Processor().CreateAmfContext3gppProcedure(c, ueId, amf3GppAccessRegistration)
 }
 
 // HTTPQueryAmfContext3gpp - Retrieves the AMF context data of a UE using 3gpp access
@@ -844,7 +842,6 @@ func (s *Server) HandleQueryAmfContext3gpp(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QueryAmfContext3gpp")
 
 	ueId := c.Params.ByName("ueId")
-	collName := "subscriptionData.contextData.amf3gppAccess"
 
 	if ueId == "" {
 		problemDetail := &models.ProblemDetails{
@@ -856,7 +853,7 @@ func (s *Server) HandleQueryAmfContext3gpp(c *gin.Context) {
 		return
 	}
 
-	s.Processor().QueryAmfContext3gppProcedure(c, collName, ueId)
+	s.Processor().QueryAmfContext3gppProcedure(c, ueId)
 }
 
 // HTTPAmfContextNon3gpp - To modify the AMF context data of a UE using non 3gpp access in the UDR
@@ -898,9 +895,8 @@ func (s *Server) HandleAmfContextNon3gpp(c *gin.Context) {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	filter := bson.M{"ueId": ueId}
 	s.Processor().AmfContextNon3gppProcedure(
-		c, ueId, "subscriptionData.contextData.amfNon3gppAccess", patchItemArray, filter)
+		c, ueId, patchItemArray)
 }
 
 // HTTPCreateAmfContextNon3gpp - To store the AMF context data of a UE using non-3gpp access in the UDR
@@ -943,27 +939,23 @@ func (s *Server) HandleCreateAmfContextNon3gpp(c *gin.Context) {
 	}
 
 	s.Processor().CreateAmfContextNon3gppProcedure(
-		c, amfNon3GppAccessRegistration, "subscriptionData.contextData.amfNon3gppAccess", ueId)
+		c, amfNon3GppAccessRegistration, ueId)
 }
 
 // HTTPQueryAmfContextNon3gpp - Retrieves the AMF context data of a UE using non-3gpp access
 func (s *Server) HandleQueryAmfContextNon3gpp(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QueryAmfContextNon3gpp")
-
-	collName := "subscriptionData.contextData.amfNon3gppAccess"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	s.Processor().QueryAmfContextNon3gppProcedure(c, collName, ueId)
+	s.Processor().QueryAmfContextNon3gppProcedure(c, ueId)
 }
 
 // HTTPQueryAmData - Retrieves the access and mobility subscription data of a UE
 func (s *Server) HandleQueryAmData(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QueryAmData")
-
-	collName := "subscriptionData.provisionedData.amData"
 	servingPlmnId := c.Params.ByName("servingPlmnId")
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
@@ -971,7 +963,7 @@ func (s *Server) HandleQueryAmData(c *gin.Context) {
 		return
 	}
 
-	s.Processor().QueryAmDataProcedure(c, collName, ueId, servingPlmnId)
+	s.Processor().QueryAmDataProcedure(c, ueId, servingPlmnId)
 }
 
 // HTTPCreateAuthenticationStatus - To store the Authentication Status data of a UE
@@ -1008,15 +1000,14 @@ func (s *Server) HandleCreateAuthenticationStatus(c *gin.Context) {
 
 	logger.DataRepoLog.Tracef("Handle CreateAuthenticationStatus")
 
-	putData := util.ToBsonM(authEvent)
+	putData := util.ToDocument(authEvent)
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "subscriptionData.authenticationData.authenticationStatus"
 
-	s.Processor().CreateAuthenticationStatusProcedure(c, collName, ueId, putData)
+	s.Processor().CreateAuthenticationStatusProcedure(c, ueId, putData)
 }
 
 // HTTPQueryAuthenticationStatus - Retrieves the Authentication Status of a UE
@@ -1028,9 +1019,8 @@ func (s *Server) HandleQueryAuthenticationStatus(c *gin.Context) {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "subscriptionData.authenticationData.authenticationStatus"
 
-	s.Processor().QueryAuthenticationStatusProcedure(c, collName, ueId)
+	s.Processor().QueryAuthenticationStatusProcedure(c, ueId)
 }
 
 // HTTPModifyAuthentication - modify the authentication subscription data of a UE
@@ -1066,29 +1056,25 @@ func (s *Server) HandleModifyAuthentication(c *gin.Context) {
 	}
 
 	logger.DataRepoLog.Tracef("Handle ModifyAuthentication")
-
-	collName := "subscriptionData.authenticationData.authenticationSubscription"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().ModifyAuthenticationProcedure(c, collName, ueId, patchItemArray)
+	s.Processor().ModifyAuthenticationProcedure(c, ueId, patchItemArray)
 }
 
 // HTTPQueryAuthSubsData - Retrieves the authentication subscription data of a UE
 func (s *Server) HandleQueryAuthSubsData(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QueryAuthSubsData")
-
-	collName := "subscriptionData.authenticationData.authenticationSubscription"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().QueryAuthSubsDataProcedure(c, collName, ueId)
+	s.Processor().QueryAuthSubsDataProcedure(c, ueId)
 }
 
 // HTTPCreateAuthenticationSoR - To store the SoR acknowledgement information of a UE
@@ -1124,15 +1110,14 @@ func (s *Server) HandleCreateAuthenticationSoR(c *gin.Context) {
 	}
 
 	logger.DataRepoLog.Tracef("Handle CreateAuthenticationSoR")
-	putData := util.ToBsonM(sorData)
+	putData := util.ToDocument(sorData)
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "subscriptionData.ueUpdateConfirmationData.sorData"
 
-	s.Processor().CreateAuthenticationSoRProcedure(c, collName, ueId, putData)
+	s.Processor().CreateAuthenticationSoRProcedure(c, ueId, putData)
 }
 
 // HTTPQueryAuthSoR - Retrieves the SoR acknowledgement information of a UE
@@ -1144,64 +1129,33 @@ func (s *Server) HandleQueryAuthSoR(c *gin.Context) {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "subscriptionData.ueUpdateConfirmationData.sorData"
 
-	s.Processor().QueryAuthSoRProcedure(c, collName, ueId)
+	s.Processor().QueryAuthSoRProcedure(c, ueId)
 }
 
 // HTTPApplicationDataInfluenceDataGet -
 func (s *Server) HandleApplicationDataInfluenceDataGet(c *gin.Context) {
-	var filter []bson.M
 	logger.DataRepoLog.Tracef("Handle ApplicationDataInfluenceDataGet")
-	collName := "applicationData.influenceData"
-
-	influenceIdsParam := c.QueryArray("influence-Ids")
-	dnnsParam := c.QueryArray("dnns")
-	internalGroupIdsParam := c.QueryArray("internal-Group-Id")
-	supisParam := c.QueryArray("supis")
-	snssaisParam := c.QueryArray("snssais")
-	if len(influenceIdsParam) != 0 {
-		influenceIds := strings.Split(influenceIdsParam[0], ",")
-		filter = append(filter, bson.M{"influenceId": bson.M{"$in": influenceIds}})
+	var q db.InfluenceDataQuery
+	if values := c.QueryArray("influence-Ids"); len(values) != 0 {
+		q.InfluenceIds = strings.Split(values[0], ",")
 	}
-	if len(dnnsParam) != 0 {
-		dnns := strings.Split(dnnsParam[0], ",")
-		filter = append(filter, bson.M{"dnn": bson.M{"$in": dnns}})
+	if values := c.QueryArray("dnns"); len(values) != 0 {
+		q.Dnns = strings.Split(values[0], ",")
 	}
-	if len(internalGroupIdsParam) != 0 {
-		internalGroupIds := strings.Split(internalGroupIdsParam[0], ",")
-		withAnyUeIndFilter := []bson.M{
-			{
-				"interGroupId": bson.M{"$in": internalGroupIds},
-			},
-			{
-				"interGroupId": "AnyUE",
-			},
+	if values := c.QueryArray("internal-Group-Id"); len(values) != 0 {
+		q.InternalGroupIds = strings.Split(values[0], ",")
+	}
+	if values := c.QueryArray("supis"); len(values) != 0 {
+		q.Supis = strings.Split(values[0], ",")
+	}
+	if values := c.QueryArray("snssais"); len(values) != 0 {
+		q.Snssais = s.Processor().ParseSnssaisFromQueryParam(values[0])
+		if q.Snssais == nil {
+			q.Snssais = []models.Snssai{}
 		}
-		filter = append(filter, bson.M{"$or": withAnyUeIndFilter})
-	} else if len(supisParam) != 0 {
-		supis := strings.Split(supisParam[0], ",")
-		withAnyUeIndFilter := []bson.M{
-			{
-				"supi": bson.M{"$in": supis},
-			},
-			{
-				"interGroupId": "AnyUE",
-			},
-		}
-		filter = append(filter, bson.M{"$or": withAnyUeIndFilter})
 	}
-	if len(snssaisParam) != 0 {
-		snssais := s.Processor().ParseSnssaisFromQueryParam(snssaisParam[0])
-		// NOTE: The following code would have bugs with several tries that return null value from Mongo DB, while most of
-		//       tries would be correct. The errors seem to occur only when the receiving filters on Mongo DB have reverse
-		//       orders of snssai fields, i.e. first sd then sst, even though bson.M{} is used
-		// matchList := buildSnssaiMatchList(snssais)
-		// filter = append(filter, bson.M{"snssai": bson.M{"$in": matchList}})
-		matchList := s.Processor().BuildSnssaiMatchList(snssais)
-		filter = append(filter, bson.M{"$or": matchList})
-	}
-	s.Processor().ApplicationDataInfluenceDataGetProcedure(c, collName, filter)
+	s.Processor().ApplicationDataInfluenceDataGetProcedure(c, q)
 }
 
 // resourceUriStructureNotFound rejects a request that reached the Nudr_DR API
@@ -1375,21 +1329,17 @@ func (s *Server) HandleExposureDataSubsToNotifySubIdPut(c *gin.Context) {
 // HTTPPolicyDataBdtDataBdtReferenceIdDelete -
 func (s *Server) HandlePolicyDataBdtDataBdtReferenceIdDelete(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle PolicyDataBdtDataBdtReferenceIdDelete")
-
-	collName := "policyData.bdtData"
 	bdtReferenceId := c.Params.ByName("bdtReferenceId")
 
-	s.Processor().PolicyDataBdtDataBdtReferenceIdDeleteProcedure(c, collName, bdtReferenceId)
+	s.Processor().PolicyDataBdtDataBdtReferenceIdDeleteProcedure(c, bdtReferenceId)
 }
 
 // HTTPPolicyDataBdtDataBdtReferenceIdGet -
 func (s *Server) HandlePolicyDataBdtDataBdtReferenceIdGet(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle PolicyDataBdtDataBdtReferenceIdGet")
-
-	collName := "policyData.bdtData"
 	bdtReferenceId := c.Params.ByName("bdtReferenceId")
 
-	s.Processor().PolicyDataBdtDataBdtReferenceIdGetProcedure(c, collName, bdtReferenceId)
+	s.Processor().PolicyDataBdtDataBdtReferenceIdGetProcedure(c, bdtReferenceId)
 }
 
 // HTTPPolicyDataBdtDataBdtReferenceIdPut -
@@ -1400,40 +1350,32 @@ func (s *Server) HandlePolicyDataBdtDataBdtReferenceIdPut(c *gin.Context) {
 		return
 	}
 	logger.DataRepoLog.Tracef("Handle PolicyDataBdtDataBdtReferenceIdPut")
-
-	collName := "policyData.bdtData"
 	bdtReferenceId := c.Params.ByName("bdtReferenceId")
 
-	s.Processor().PolicyDataBdtDataBdtReferenceIdPutProcedure(c, collName, bdtReferenceId, bdtData)
+	s.Processor().PolicyDataBdtDataBdtReferenceIdPutProcedure(c, bdtReferenceId, bdtData)
 }
 
 // HTTPPolicyDataBdtDataGet -
 func (s *Server) HandlePolicyDataBdtDataGet(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle PolicyDataBdtDataGet")
 
-	collName := "policyData.bdtData"
-
-	s.Processor().PolicyDataBdtDataGetProcedure(c, collName)
+	s.Processor().PolicyDataBdtDataGetProcedure(c)
 }
 
 // HTTPPolicyDataPlmnsPlmnIdUePolicySetGet -
 func (s *Server) HandlePolicyDataPlmnsPlmnIdUePolicySetGet(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle PolicyDataPlmnsPlmnIdUePolicySetGet")
-
-	collName := "policyData.plmns.uePolicySet"
 	plmnId := c.Params.ByName("plmnId")
 
-	s.Processor().PolicyDataPlmnsPlmnIdUePolicySetGetProcedure(c, collName, plmnId)
+	s.Processor().PolicyDataPlmnsPlmnIdUePolicySetGetProcedure(c, plmnId)
 }
 
 // HTTPPolicyDataSponsorConnectivityDataSponsorIdGet -
 func (s *Server) HandlePolicyDataSponsorConnectivityDataSponsorIdGet(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle PolicyDataSponsorConnectivityDataSponsorIdGet")
-
-	collName := "policyData.sponsorConnectivityData"
 	sponsorId := c.Params.ByName("sponsorId")
 
-	s.Processor().PolicyDataSponsorConnectivityDataSponsorIdGetProcedure(c, collName, sponsorId)
+	s.Processor().PolicyDataSponsorConnectivityDataSponsorIdGetProcedure(c, sponsorId)
 }
 
 // HTTPPolicyDataSubsToNotifyPost -
@@ -1474,25 +1416,22 @@ func (s *Server) HandlePolicyDataSubsToNotifySubsIdPut(c *gin.Context) {
 // HTTPPolicyDataUesUeIdAmDataGet -
 func (s *Server) HandlePolicyDataUesUeIdAmDataGet(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle PolicyDataUesUeIdAmDataGet")
-
-	collName := "policyData.ues.amData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	s.Processor().PolicyDataUesUeIdAmDataGetProcedure(c, collName, ueId)
+	s.Processor().PolicyDataUesUeIdAmDataGetProcedure(c, ueId)
 }
 
 // HTTPPolicyDataUesUeIdOperatorSpecificDataGet -
 func (s *Server) HandlePolicyDataUesUeIdOperatorSpecificDataGet(c *gin.Context) {
-	collName := "policyData.ues.operatorSpecificData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	s.Processor().PolicyDataUesUeIdOperatorSpecificDataGetProcedure(c, collName, ueId)
+	s.Processor().PolicyDataUesUeIdOperatorSpecificDataGetProcedure(c, ueId)
 }
 
 // HTTPPolicyDataUesUeIdOperatorSpecificDataPatch - Need to be fixed
@@ -1502,15 +1441,13 @@ func (s *Server) HandlePolicyDataUesUeIdOperatorSpecificDataPatch(c *gin.Context
 	if err := getDataFromRequestBody(c, &patchItemArray); err != nil {
 		return
 	}
-
-	collName := "policyData.ues.operatorSpecificData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c, collName, ueId, patchItemArray)
+	s.Processor().PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c, ueId, patchItemArray)
 }
 
 // HTTPPolicyDataUesUeIdOperatorSpecificDataPut -
@@ -1520,22 +1457,18 @@ func (s *Server) HandlePolicyDataUesUeIdOperatorSpecificDataPut(c *gin.Context) 
 	if err := getDataFromRequestBody(c, &operatorSpecificDataContainerMap); err != nil {
 		return
 	}
-
-	collName := "policyData.ues.operatorSpecificData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c, collName, ueId, operatorSpecificDataContainerMap)
+	s.Processor().PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c, ueId, operatorSpecificDataContainerMap)
 }
 
 // HTTPPolicyDataUesUeIdSmDataGet -
 func (s *Server) HandlePolicyDataUesUeIdSmDataGet(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle PolicyDataUesUeIdSmDataGet")
-
-	collName := "policyData.ues.smData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
@@ -1549,7 +1482,7 @@ func (s *Server) HandlePolicyDataUesUeIdSmDataGet(c *gin.Context) {
 	if err != nil {
 		logger.DataRepoLog.Warnln(err)
 	}
-	s.Processor().PolicyDataUesUeIdSmDataGetProcedure(c, collName, ueId, sNssai, dnn)
+	s.Processor().PolicyDataUesUeIdSmDataGetProcedure(c, ueId, sNssai, dnn)
 }
 
 // HTTPPolicyDataUesUeIdSmDataPatch - Need to be fixed
@@ -1560,15 +1493,13 @@ func (s *Server) HandlePolicyDataUesUeIdSmDataPatch(c *gin.Context) {
 		return
 	}
 	logger.DataRepoLog.Tracef("Handle PolicyDataUesUeIdSmDataPatch")
-
-	collName := "policyData.ues.smData.usageMonData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().PolicyDataUesUeIdSmDataPatchProcedure(c, collName, ueId, usageMonDataMap)
+	s.Processor().PolicyDataUesUeIdSmDataPatchProcedure(c, ueId, usageMonDataMap)
 }
 
 // HTTPPolicyDataUesUeIdSmDataUsageMonIdDelete -
@@ -1579,14 +1510,12 @@ func (s *Server) HandlePolicyDataUesUeIdSmDataUsageMonIdDelete(c *gin.Context) {
 		return
 	}
 	usageMonId := c.Params.ByName("usageMonId")
-	collName := "policyData.ues.smData.usageMonData"
 
-	s.Processor().PolicyDataUesUeIdSmDataUsageMonIdDeleteProcedure(c, collName, ueId, usageMonId)
+	s.Processor().PolicyDataUesUeIdSmDataUsageMonIdDeleteProcedure(c, ueId, usageMonId)
 }
 
 // HTTPPolicyDataUesUeIdSmDataUsageMonIdGet -
 func (s *Server) HandlePolicyDataUesUeIdSmDataUsageMonIdGet(c *gin.Context) {
-	collName := "policyData.ues.smData.usageMonData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
@@ -1594,7 +1523,7 @@ func (s *Server) HandlePolicyDataUesUeIdSmDataUsageMonIdGet(c *gin.Context) {
 	}
 	usageMonId := c.Params.ByName("usageMonId")
 
-	s.Processor().PolicyDataUesUeIdSmDataUsageMonIdGetProcedure(c, collName, usageMonId, ueId)
+	s.Processor().PolicyDataUesUeIdSmDataUsageMonIdGetProcedure(c, usageMonId, ueId)
 }
 
 // HTTPPolicyDataUesUeIdSmDataUsageMonIdPut -
@@ -1610,9 +1539,8 @@ func (s *Server) HandlePolicyDataUesUeIdSmDataUsageMonIdPut(c *gin.Context) {
 		return
 	}
 	usageMonId := c.Params.ByName("usageMonId")
-	collName := "policyData.ues.smData.usageMonData"
 
-	s.Processor().PolicyDataUesUeIdSmDataUsageMonIdPutProcedure(c, collName, ueId, usageMonId, usageMonData)
+	s.Processor().PolicyDataUesUeIdSmDataUsageMonIdPutProcedure(c, ueId, usageMonId, usageMonData)
 }
 
 // HTTPPolicyDataUesUeIdUePolicySetGet -
@@ -1622,9 +1550,8 @@ func (s *Server) HandlePolicyDataUesUeIdUePolicySetGet(c *gin.Context) {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "policyData.ues.uePolicySet"
 
-	s.Processor().PolicyDataUesUeIdUePolicySetGetProcedure(c, collName, ueId)
+	s.Processor().PolicyDataUesUeIdUePolicySetGetProcedure(c, ueId)
 }
 
 // HTTPPolicyDataUesUeIdUePolicySetPatch -
@@ -1634,15 +1561,13 @@ func (s *Server) HandlePolicyDataUesUeIdUePolicySetPatch(c *gin.Context) {
 	if err := getDataFromRequestBody(c, &uePolicySet); err != nil {
 		return
 	}
-
-	collName := "policyData.ues.uePolicySet"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().PolicyDataUesUeIdUePolicySetPatchProcedure(c, collName, ueId, uePolicySet)
+	s.Processor().PolicyDataUesUeIdUePolicySetPatchProcedure(c, ueId, uePolicySet)
 }
 
 // HTTPPolicyDataUesUeIdUePolicySetPut -
@@ -1652,15 +1577,13 @@ func (s *Server) HandlePolicyDataUesUeIdUePolicySetPut(c *gin.Context) {
 	if err := getDataFromRequestBody(c, &uePolicySet); err != nil {
 		return
 	}
-
-	collName := "policyData.ues.uePolicySet"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().PolicyDataUesUeIdUePolicySetPutProcedure(c, collName, ueId, uePolicySet)
+	s.Processor().PolicyDataUesUeIdUePolicySetPutProcedure(c, ueId, uePolicySet)
 }
 
 // HTTPQueryProvisionedData - Retrieve multiple provisioned data sets of a UE
@@ -1770,15 +1693,13 @@ func (s *Server) HandleCreateSdmSubscriptions(c *gin.Context) {
 	}
 
 	logger.DataRepoLog.Tracef("Handle CreateSdmSubscriptions")
-
-	collName := "subscriptionData.contextData.amfNon3gppAccess"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().CreateSdmSubscriptionsProcedure(c, sdmSubscription, collName, ueId)
+	s.Processor().CreateSdmSubscriptionsProcedure(c, sdmSubscription, ueId)
 }
 
 // HTTPQuerysdmsubscriptions - Retrieves the sdm subscriptions of a UE
@@ -1827,8 +1748,6 @@ func (s *Server) HandleCreateSmfContextNon3gpp(c *gin.Context) {
 	}
 
 	logger.DataRepoLog.Tracef("Handle CreateSmfContextNon3gpp")
-
-	collName := "subscriptionData.contextData.smfRegistrations"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
@@ -1848,14 +1767,12 @@ func (s *Server) HandleCreateSmfContextNon3gpp(c *gin.Context) {
 	}
 	pduSessionId := int32(pduSessionIdUint)
 
-	s.Processor().CreateSmfContextNon3gppProcedure(c, smfRegistration, collName, ueId, pduSessionId)
+	s.Processor().CreateSmfContextNon3gppProcedure(c, smfRegistration, ueId, pduSessionId)
 }
 
 // HTTPDeleteSmfContext - To remove an individual SMF context data of a UE the UDR
 func (s *Server) HandleDeleteSmfContext(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle DeleteSmfContext")
-
-	collName := "subscriptionData.contextData.smfRegistrations"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
@@ -1863,7 +1780,7 @@ func (s *Server) HandleDeleteSmfContext(c *gin.Context) {
 	}
 	pduSessionId := c.Params.ByName("pduSessionId")
 
-	s.Processor().DeleteSmfContextProcedure(c, collName, ueId, pduSessionId)
+	s.Processor().DeleteSmfContextProcedure(c, ueId, pduSessionId)
 }
 
 // HTTPQuerySmfRegistration - Retrieves the individual SMF registration of a UE
@@ -1876,36 +1793,31 @@ func (s *Server) HandleQuerySmfRegistration(c *gin.Context) {
 		return
 	}
 	pduSessionId := c.Params.ByName("pduSessionId")
-	collName := "subscriptionData.contextData.smfRegistrations"
 
-	s.Processor().QuerySmfRegistrationProcedure(c, collName, ueId, pduSessionId)
+	s.Processor().QuerySmfRegistrationProcedure(c, ueId, pduSessionId)
 }
 
 // HTTPQuerySmfRegList - Retrieves the SMF registration list of a UE
 func (s *Server) HandleQuerySmfRegList(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QuerySmfRegList")
-
-	collName := "subscriptionData.contextData.smfRegistrations"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	s.Processor().QuerySmfRegListProcedure(c, collName, ueId)
+	s.Processor().QuerySmfRegListProcedure(c, ueId)
 }
 
 // HTTPQuerySmfSelectData - Retrieves the SMF selection subscription data of a UE
 func (s *Server) HandleQuerySmfSelectData(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QuerySmfSelectData")
-
-	collName := "subscriptionData.provisionedData.smfSelectionSubscriptionData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 	servingPlmnId := c.Params.ByName("servingPlmnId")
-	s.Processor().QuerySmfSelectDataProcedure(c, collName, ueId, servingPlmnId)
+	s.Processor().QuerySmfSelectDataProcedure(c, ueId, servingPlmnId)
 }
 
 // HTTPCreateSmsfContext3gpp - Create the SMSF context data of a UE via 3GPP access
@@ -1941,43 +1853,37 @@ func (s *Server) HandleCreateSmsfContext3gpp(c *gin.Context) {
 	}
 
 	logger.DataRepoLog.Tracef("Handle CreateSmsfContext3gpp")
-
-	collName := "subscriptionData.contextData.smsf3gppAccess"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().CreateSmsfContext3gppProcedure(c, collName, ueId, smsfRegistration)
+	s.Processor().CreateSmsfContext3gppProcedure(c, ueId, smsfRegistration)
 }
 
 // HTTPDeleteSmsfContext3gpp - To remove the SMSF context data of a UE via 3GPP access
 func (s *Server) HandleDeleteSmsfContext3gpp(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle DeleteSmsfContext3gpp")
-
-	collName := "subscriptionData.contextData.smsf3gppAccess"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().DeleteSmsfContext3gppProcedure(c, collName, ueId)
+	s.Processor().DeleteSmsfContext3gppProcedure(c, ueId)
 }
 
 // HTTPQuerySmsfContext3gpp - Retrieves the SMSF context data of a UE using 3gpp access
 func (s *Server) HandleQuerySmsfContext3gpp(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QuerySmsfContext3gpp")
-
-	collName := "subscriptionData.contextData.smsf3gppAccess"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().QuerySmsfContext3gppProcedure(c, collName, ueId)
+	s.Processor().QuerySmsfContext3gppProcedure(c, ueId)
 }
 
 // HTTPCreateSmsfContextNon3gpp - Create the SMSF context data of a UE via non-3GPP access
@@ -2013,29 +1919,25 @@ func (s *Server) HandleCreateSmsfContextNon3gpp(c *gin.Context) {
 	}
 
 	logger.DataRepoLog.Tracef("Handle CreateSmsfContextNon3gpp")
-
-	collName := "subscriptionData.contextData.smsfNon3gppAccess"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().CreateSmsfContextNon3gppProcedure(c, smsfRegistration, collName, ueId)
+	s.Processor().CreateSmsfContextNon3gppProcedure(c, smsfRegistration, ueId)
 }
 
 // HTTPDeleteSmsfContextNon3gpp - To remove the SMSF context data of a UE via non-3GPP access
 func (s *Server) HandleDeleteSmsfContextNon3gpp(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle DeleteSmsfContextNon3gpp")
-
-	collName := "subscriptionData.contextData.smsfNon3gppAccess"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().DeleteSmsfContextNon3gppProcedure(c, collName, ueId)
+	s.Processor().DeleteSmsfContextNon3gppProcedure(c, ueId)
 }
 
 // HTTPQuerySmsfContextNon3gpp - Retrieves the SMSF context data of a UE using non-3gpp access
@@ -2047,23 +1949,20 @@ func (s *Server) HandleQuerySmsfContextNon3gpp(c *gin.Context) {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "subscriptionData.contextData.smsfNon3gppAccess"
 
-	s.Processor().QuerySmsfContextNon3gppProcedure(c, collName, ueId)
+	s.Processor().QuerySmsfContextNon3gppProcedure(c, ueId)
 }
 
 // HTTPQuerySmsMngData - Retrieves the SMS management subscription data of a UE
 func (s *Server) HandleQuerySmsMngData(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QuerySmsMngData")
-
-	collName := "subscriptionData.provisionedData.smsMngData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 	servingPlmnId := c.Params.ByName("servingPlmnId")
-	s.Processor().QuerySmsMngDataProcedure(c, collName, ueId, servingPlmnId)
+	s.Processor().QuerySmsMngDataProcedure(c, ueId, servingPlmnId)
 }
 
 // HTTPQuerySmsData - Retrieves the SMS subscription data of a UE
@@ -2076,16 +1975,13 @@ func (s *Server) HandleQuerySmsData(c *gin.Context) {
 		return
 	}
 	servingPlmnId := c.Params.ByName("servingPlmnId")
-	collName := "subscriptionData.provisionedData.smsData"
 
-	s.Processor().QuerySmsDataProcedure(c, collName, ueId, servingPlmnId)
+	s.Processor().QuerySmsDataProcedure(c, ueId, servingPlmnId)
 }
 
 // HTTPQuerySmData - Retrieves the Session Management subscription data of a UE
 func (s *Server) HandleQuerySmData(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QuerySmData")
-
-	collName := "subscriptionData.provisionedData.smData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
@@ -2137,14 +2033,12 @@ func (s *Server) HandleQuerySmData(c *gin.Context) {
 	}
 
 	dnn := c.Query("dnn")
-	s.Processor().QuerySmDataProcedure(c, collName, ueId, servingPlmnId, singleNssai, dnn)
+	s.Processor().QuerySmDataProcedure(c, ueId, servingPlmnId, singleNssai, dnn)
 }
 
 // HTTPQueryTraceData - Retrieves the trace configuration data of a UE
 func (s *Server) HandleQueryTraceData(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle QueryTraceData")
-
-	collName := "subscriptionData.provisionedData.traceData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
@@ -2152,7 +2046,7 @@ func (s *Server) HandleQueryTraceData(c *gin.Context) {
 	}
 	servingPlmnId := c.Params.ByName("servingPlmnId")
 
-	s.Processor().QueryTraceDataProcedure(c, collName, ueId, servingPlmnId)
+	s.Processor().QueryTraceDataProcedure(c, ueId, servingPlmnId)
 }
 
 // HTTPCreateAMFSubscriptions - Creates AMF Subscription Info for an eeSubscription
@@ -2283,9 +2177,8 @@ func (s *Server) HandleGetSharedData(c *gin.Context) {
 			sharedDataIds = strings.Split(sharedDataIds[0], ",")
 		}
 	}
-	collName := "subscriptionData.sharedData"
 
-	s.Processor().GetSharedDataProcedure(c, collName, sharedDataIds)
+	s.Processor().GetSharedDataProcedure(c, sharedDataIds)
 }
 
 // HandlePostSubscriptionDataSubscriptions - Subscription data subscriptions
@@ -2339,9 +2232,8 @@ func (s *Server) HandleQueryEEData(c *gin.Context) {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "subscriptionData.eeProfileData"
 
-	s.Processor().QueryEEDataProcedure(c, collName, ueId)
+	s.Processor().QueryEEDataProcedure(c, ueId)
 }
 
 // HTTPAmfContext3gpp - To modify operator specific data of a UE
@@ -2377,15 +2269,13 @@ func (s *Server) HandlePatchOperSpecData(c *gin.Context) {
 	}
 
 	logger.DataRepoLog.Tracef("Handle PatchOperSpecData")
-
-	collName := "subscriptionData.operatorSpecificData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().PatchOperSpecDataProcedure(c, collName, ueId, patchItemArray)
+	s.Processor().PatchOperSpecDataProcedure(c, ueId, patchItemArray)
 }
 
 // HTTPQueryOperSpecData - Retrieves the operator specific data of a UE
@@ -2397,23 +2287,20 @@ func (s *Server) HandleQueryOperSpecData(c *gin.Context) {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "subscriptionData.operatorSpecificData"
 
-	s.Processor().QueryOperSpecDataProcedure(c, collName, ueId)
+	s.Processor().QueryOperSpecDataProcedure(c, ueId)
 }
 
 // HTTPGetppData - Read the profile of a given UE
 func (s *Server) HandleGetppData(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle GetppData")
-
-	collName := "subscriptionData.ppData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().GetppDataProcedure(c, collName, ueId)
+	s.Processor().GetppDataProcedure(c, ueId)
 }
 
 // HTTPModifyPpData - modify the provisioned parameter data
@@ -2447,14 +2334,13 @@ func (s *Server) HandleModifyPpData(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, rsp)
 		return
 	}
-	collName := "subscriptionData.ppData"
 	ueId := c.Params.ByName("ueId")
 	if ueId == "" {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
 
-	s.Processor().ModifyPpDataProcedure(c, collName, ueId, patchItemArray)
+	s.Processor().ModifyPpDataProcedure(c, ueId, patchItemArray)
 }
 
 // HTTPGetIdentityData - Retrieve identity data by SUPI or GPSI
@@ -2466,9 +2352,8 @@ func (s *Server) HandleGetIdentityData(c *gin.Context) {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "subscriptionData.identityData"
 
-	s.Processor().GetIdentityDataProcedure(c, collName, ueId)
+	s.Processor().GetIdentityDataProcedure(c, ueId)
 }
 
 // HTTPGetOdbData - Retrieve ODB Data data by SUPI or GPSI
@@ -2480,9 +2365,8 @@ func (s *Server) HandleGetOdbData(c *gin.Context) {
 		util.EmptyUeIdProblemJson(c)
 		return
 	}
-	collName := "subscriptionData.operatorDeterminedBarringData"
 
-	s.Processor().GetOdbDataProcedure(c, collName, ueId)
+	s.Processor().GetOdbDataProcedure(c, ueId)
 }
 
 // HTTPCreateEeGroupSubscriptions - Create individual EE subscription for a group of UEs or any UE
@@ -2879,10 +2763,8 @@ func (s *Server) HandleApplicationDataInfluenceDataSubsToNotifyPost(c *gin.Conte
 // HTTPApplicationDataInfluenceDataInfluenceIdDelete - Delete an individual Influence Data resource
 func (s *Server) HandleApplicationDataInfluenceDataInfluenceIdDelete(c *gin.Context) {
 	logger.DataRepoLog.Tracef("Handle ApplicationDataInfluenceDataInfluenceIdDelete")
-
-	collName := "applicationData.influenceData"
 	influenceId := c.Params.ByName("influenceId")
-	s.Processor().ApplicationDataInfluenceDataInfluenceIdDeleteProcedure(c, collName, influenceId)
+	s.Processor().ApplicationDataInfluenceDataInfluenceIdDeleteProcedure(c, influenceId)
 }
 
 // HTTPApplicationDataInfluenceDataInfluenceIdPatch -
@@ -2924,11 +2806,9 @@ func (s *Server) HandleApplicationDataInfluenceDataInfluenceIdPut(c *gin.Context
 		return
 	}
 	logger.DataRepoLog.Tracef("Handle ApplicationDataInfluenceDataInfluenceIdPut")
-
-	collName := "applicationData.influenceData"
 	influenceId := c.Params.ByName("influenceId")
 
-	s.Processor().ApplicationDataInfluenceDataInfluenceIdPutProcedure(c, collName, influenceId, &trafficInfluData)
+	s.Processor().ApplicationDataInfluenceDataInfluenceIdPutProcedure(c, influenceId, &trafficInfluData)
 }
 
 func (s *Server) HandleApplicationDataInfluenceDataInfluenceIdPost(c *gin.Context) {

@@ -15,6 +15,7 @@ linters:
     - asciicheck
     - bodyclose
     - dogsled
+    - depguard
     - godox
     - lll
     - misspell
@@ -24,6 +25,18 @@ linters:
     - unconvert
     - whitespace
   settings:
+    depguard:
+      rules:
+        database:
+          files:
+            - "$all"
+            - "!**/internal/db/mongodb/**"
+            - "!**/*_test.go"
+          deny:
+            - pkg: github.com/free5gc/util/mongoapi
+              desc: "Use internal/db interfaces outside the MongoDB implementation."
+            - pkg: go.mongodb.org/mongo-driver
+              desc: "Keep MongoDB types inside internal/db/mongodb."
     staticcheck:
       checks:
         - all

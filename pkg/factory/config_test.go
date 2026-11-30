@@ -69,3 +69,48 @@ func TestNfHeartBeatTimerRange(t *testing.T) {
 		})
 	}
 }
+
+func TestGetDbConfig(t *testing.T) {
+	mongo := &Mongodb{Name: "free5gc", Url: "mongodb://127.0.0.1:27017"}
+	tests := []struct {
+		name    string
+		cfg     *Configuration
+		want    *Mongodb
+		wantErr bool
+	}{
+		{name: "legacy", cfg: &Configuration{DbConnectorType: "mongodb", Mongodb: mongo}, want: mongo},
+		{name: "new", cfg: &Configuration{Db: &DbConfig{Type: "mongodb", Mongodb: mongo}}, want: mongo},
+		{name: "new takes precedence", cfg: &Configuration{
+			Db: &DbConfig{Type: "mongodb", Mongodb: mongo}, DbConnectorType: "unsupported", Mongodb: &Mongodb{},
+		}, want: mongo},
+		{name: "invalid new does not fall back", cfg: &Configuration{
+			Db: &DbConfig{Type: "postgresql"}, DbConnectorType: "mongodb", Mongodb: mongo,
+		}, wantErr: true},
+		{name: "missing configuration", wantErr: true},
+		{name: "missing database", cfg: &Configuration{}, wantErr: true},
+		{name: "missing mongodb block", cfg: &Configuration{Db: &DbConfig{Type: "mongodb"}}, wantErr: true},
+		{name: "invalid URL", cfg: &Configuration{
+			Db: &DbConfig{Type: "mongodb", Mongodb: &Mongodb{Name: "free5gc", Url: "invalid"}},
+		}, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.cfg.GetDbConfig()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("GetDbConfig error = %v, want error %v", err, tc.wantErr)
+			}
+			if err == nil && (got.Type != "mongodb" || got.Mongodb != tc.want) {
+				t.Fatalf("unexpected config: %+v", got)
+			}
+		})
+	}
+}
+
+func TestDatabaseConfigValidationErrorType(t *testing.T) {
+	// ReadConfig expects validation errors to retain the existing aggregate type.
+	cfg := &Configuration{Db: &DbConfig{Type: "mongodb"}}
+	_, err := cfg.validate()
+	if _, ok := err.(govalidator.Errors); !ok {
+		t.Fatalf("expected govalidator.Errors, got %T: %v", err, err)
+	}
+}

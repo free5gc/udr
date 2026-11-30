@@ -15,25 +15,20 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	udr_context "github.com/free5gc/udr/internal/context"
+	"github.com/free5gc/udr/internal/db"
 	"github.com/free5gc/udr/internal/logger"
-	"github.com/free5gc/util/mongoapi"
 )
 
-func (p *Processor) ApplicationDataInfluenceDataGetProcedure(c *gin.Context, collName string, filter []bson.M) (
+func (p *Processor) ApplicationDataInfluenceDataGetProcedure(c *gin.Context, q db.InfluenceDataQuery) (
 	response *[]map[string]interface{},
 ) {
-	influenceDataArray := make([]map[string]interface{}, 0)
-	if len(filter) != 0 {
-		var err error
-		influenceDataArray, err = mongoapi.RestfulAPIGetMany(collName, bson.M{"$and": filter})
-		if err != nil {
-			logger.DataRepoLog.Errorf("ApplicationDataInfluenceDataGetProcedure err: %+v", err)
-			return nil
-		}
+	influenceDataArray, err := p.db.ListInfluenceData(c.Request.Context(), q)
+	if err != nil {
+		logger.DataRepoLog.Errorf("ApplicationDataInfluenceDataGetProcedure err: %+v", err)
+		return nil
 	}
 	for _, influenceData := range influenceDataArray {
 		groupUri := udr_context.GetSelf().GetIPv4GroupUri(udr_context.NUDR_DR)
@@ -53,11 +48,4 @@ func (p *Processor) ParseSnssaisFromQueryParam(snssaiStr string) []models.Snssai
 		logger.DataRepoLog.Warnln("Unmarshal Error in snssaiStruct", err)
 	}
 	return snssais
-}
-
-func (p *Processor) BuildSnssaiMatchList(snssais []models.Snssai) (matchList []bson.M) {
-	for _, v := range snssais {
-		matchList = append(matchList, bson.M{"snssai.sst": v.Sst, "snssai.sd": v.Sd})
-	}
-	return
 }

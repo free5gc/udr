@@ -13,17 +13,15 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/util/metrics/sbi"
 )
 
-func (p *Processor) QuerySmsDataProcedure(c *gin.Context, collName string, ueId string,
+func (p *Processor) QuerySmsDataProcedure(c *gin.Context, ueId string,
 	servingPlmnId string,
 ) {
-	filter := bson.M{"ueId": ueId, "servingPlmnId": servingPlmnId}
-	data, pd := p.GetDataFromDB(collName, filter)
+	data, pd := dbResult(p.db.GetSmsData(c.Request.Context(), ueId, servingPlmnId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("QuerySmsDataProcedure err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
