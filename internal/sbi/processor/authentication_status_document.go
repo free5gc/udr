@@ -13,27 +13,24 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
+	"github.com/free5gc/udr/internal/db"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/util/metrics/sbi"
-	"github.com/free5gc/util/mongoapi"
 )
 
-func (p *Processor) CreateAuthenticationStatusProcedure(c *gin.Context, collName string, ueId string, putData bson.M) {
-	filter := bson.M{"ueId": ueId}
+func (p *Processor) CreateAuthenticationStatusProcedure(c *gin.Context, ueId string, putData db.Document) {
 	putData["ueId"] = ueId
 
-	if _, err := mongoapi.RestfulAPIPutOne(collName, filter, putData); err != nil {
+	if err := p.db.PutAuthenticationStatus(c.Request.Context(), ueId, putData); err != nil {
 		logger.DataRepoLog.Errorf("CreateAuthenticationStatusProcedure err: %+v", err)
 	}
 
 	c.Status(http.StatusNoContent)
 }
 
-func (p *Processor) QueryAuthenticationStatusProcedure(c *gin.Context, collName string, ueId string) {
-	filter := bson.M{"ueId": ueId}
-	data, pd := p.GetDataFromDB(collName, filter)
+func (p *Processor) QueryAuthenticationStatusProcedure(c *gin.Context, ueId string) {
+	data, pd := dbResult(p.db.GetAuthenticationStatus(c.Request.Context(), ueId))
 
 	if pd != nil {
 		logger.DataRepoLog.Errorf("QueryAuthenticationStatusProcedure err: %s", pd.Detail)

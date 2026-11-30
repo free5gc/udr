@@ -13,7 +13,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
@@ -22,14 +21,13 @@ import (
 )
 
 func (p *Processor) ModifyAuthenticationProcedure(
-	c *gin.Context, collName string, ueId string, patchItem []models.PatchItem,
+	c *gin.Context, ueId string, patchItem []models.PatchItem,
 ) {
 	logger.ProcLog.Debugf("ModifyAuthenticationProcedure: %s %v", ueId, patchItem)
 
 	var err error
 	var origValue, newValue map[string]interface{}
-	filter := bson.M{"ueId": ueId}
-	if origValue, newValue, err = p.PatchDataToDBAndNotify(collName, ueId, patchItem, filter); err != nil {
+	if origValue, newValue, err = p.db.PatchAuthenticationSubscription(c.Request.Context(), ueId, patchItem); err != nil {
 		logger.DataRepoLog.Errorf("ModifyAuthenticationProcedure err: %+v", err)
 		problemDetails := util.ProblemDetailsModifyNotAllowed("")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
@@ -40,9 +38,8 @@ func (p *Processor) ModifyAuthenticationProcedure(
 	c.Status(http.StatusNoContent)
 }
 
-func (p *Processor) QueryAuthSubsDataProcedure(c *gin.Context, collName string, ueId string) {
-	filter := bson.M{"ueId": ueId}
-	data, pd := p.GetDataFromDB(collName, filter)
+func (p *Processor) QueryAuthSubsDataProcedure(c *gin.Context, ueId string) {
+	data, pd := dbResult(p.db.GetAuthenticationSubscription(c.Request.Context(), ueId))
 	if pd != nil {
 		if pd.Status == http.StatusNotFound {
 			logger.DataRepoLog.Warnf("QueryAuthSubsDataProcedure err: %s", pd.Title)
