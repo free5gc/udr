@@ -59,7 +59,7 @@ func TestSdmSubscriptionsConcurrentCreateDelete(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < raceRounds; j++ {
 				c, w := newTestContext()
-				p.CreateSdmSubscriptionsProcedure(c, models.Udr_DR_SdmSubscription{}, "", ueId)
+				p.CreateSdmSubscriptionsProcedure(c, models.Udr_DR_SdmSubscription{}, ueId)
 				c.Writer.WriteHeaderNow()
 				if w.Code != http.StatusCreated {
 					t.Errorf("create: unexpected status %d", w.Code)
