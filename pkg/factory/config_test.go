@@ -72,10 +72,12 @@ func TestNfHeartBeatTimerRange(t *testing.T) {
 
 func TestGetDbConfig(t *testing.T) {
 	mongo := &Mongodb{Name: "free5gc", Url: "mongodb://127.0.0.1:27017"}
+	postgres := &Postgresql{Dsn: "postgres://udr:password@127.0.0.1:5432/free5gc", Schema: "udr"}
 	tests := []struct {
 		name    string
 		cfg     *Configuration
 		want    *Mongodb
+		wantPG  *Postgresql
 		wantErr bool
 	}{
 		{name: "legacy", cfg: &Configuration{DbConnectorType: "mongodb", Mongodb: mongo}, want: mongo},
@@ -85,6 +87,15 @@ func TestGetDbConfig(t *testing.T) {
 		}, want: mongo},
 		{name: "invalid new does not fall back", cfg: &Configuration{
 			Db: &DbConfig{Type: "postgresql"}, DbConnectorType: "mongodb", Mongodb: mongo,
+		}, wantErr: true},
+		{name: "postgresql", cfg: &Configuration{
+			Db: &DbConfig{Type: "postgresql", Postgresql: postgres},
+		}, wantPG: postgres},
+		{name: "postgresql takes precedence", cfg: &Configuration{
+			Db: &DbConfig{Type: "postgresql", Postgresql: postgres}, DbConnectorType: "mongodb", Mongodb: mongo,
+		}, wantPG: postgres},
+		{name: "empty PostgreSQL DSN", cfg: &Configuration{
+			Db: &DbConfig{Type: "postgresql", Postgresql: &Postgresql{}},
 		}, wantErr: true},
 		{name: "missing configuration", wantErr: true},
 		{name: "missing database", cfg: &Configuration{}, wantErr: true},
@@ -99,8 +110,14 @@ func TestGetDbConfig(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("GetDbConfig error = %v, want error %v", err, tc.wantErr)
 			}
-			if err == nil && (got.Type != "mongodb" || got.Mongodb != tc.want) {
-				t.Fatalf("unexpected config: %+v", got)
+			if err == nil {
+				if tc.wantPG != nil {
+					if got.Type != "postgresql" || got.Postgresql != tc.wantPG {
+						t.Fatalf("unexpected PostgreSQL config: %+v", got)
+					}
+				} else if got.Type != "mongodb" || got.Mongodb != tc.want {
+					t.Fatalf("unexpected config: %+v", got)
+				}
 			}
 		})
 	}
