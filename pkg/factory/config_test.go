@@ -69,3 +69,65 @@ func TestNfHeartBeatTimerRange(t *testing.T) {
 		})
 	}
 }
+
+func TestGetDbConfig(t *testing.T) {
+	mongo := &Mongodb{Name: "free5gc", Url: "mongodb://127.0.0.1:27017"}
+	postgres := &Postgresql{Dsn: "postgres://udr:password@127.0.0.1:5432/free5gc", Schema: "udr"}
+	tests := []struct {
+		name    string
+		cfg     *Configuration
+		want    *Mongodb
+		wantPG  *Postgresql
+		wantErr bool
+	}{
+		{name: "legacy", cfg: &Configuration{DbConnectorType: "mongodb", Mongodb: mongo}, want: mongo},
+		{name: "new", cfg: &Configuration{Db: &DbConfig{Type: "mongodb", Mongodb: mongo}}, want: mongo},
+		{name: "new takes precedence", cfg: &Configuration{
+			Db: &DbConfig{Type: "mongodb", Mongodb: mongo}, DbConnectorType: "unsupported", Mongodb: &Mongodb{},
+		}, want: mongo},
+		{name: "invalid new does not fall back", cfg: &Configuration{
+			Db: &DbConfig{Type: "postgresql"}, DbConnectorType: "mongodb", Mongodb: mongo,
+		}, wantErr: true},
+		{name: "postgresql", cfg: &Configuration{
+			Db: &DbConfig{Type: "postgresql", Postgresql: postgres},
+		}, wantPG: postgres},
+		{name: "postgresql takes precedence", cfg: &Configuration{
+			Db: &DbConfig{Type: "postgresql", Postgresql: postgres}, DbConnectorType: "mongodb", Mongodb: mongo,
+		}, wantPG: postgres},
+		{name: "empty PostgreSQL DSN", cfg: &Configuration{
+			Db: &DbConfig{Type: "postgresql", Postgresql: &Postgresql{}},
+		}, wantErr: true},
+		{name: "missing configuration", wantErr: true},
+		{name: "missing database", cfg: &Configuration{}, wantErr: true},
+		{name: "missing mongodb block", cfg: &Configuration{Db: &DbConfig{Type: "mongodb"}}, wantErr: true},
+		{name: "invalid URL", cfg: &Configuration{
+			Db: &DbConfig{Type: "mongodb", Mongodb: &Mongodb{Name: "free5gc", Url: "invalid"}},
+		}, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.cfg.GetDbConfig()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("GetDbConfig error = %v, want error %v", err, tc.wantErr)
+			}
+			if err == nil {
+				if tc.wantPG != nil {
+					if got.Type != "postgresql" || got.Postgresql != tc.wantPG {
+						t.Fatalf("unexpected PostgreSQL config: %+v", got)
+					}
+				} else if got.Type != "mongodb" || got.Mongodb != tc.want {
+					t.Fatalf("unexpected config: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestDatabaseConfigValidationErrorType(t *testing.T) {
+	// ReadConfig expects validation errors to retain the existing aggregate type.
+	cfg := &Configuration{Db: &DbConfig{Type: "mongodb"}}
+	_, err := cfg.validate()
+	if _, ok := err.(govalidator.Errors); !ok {
+		t.Fatalf("expected govalidator.Errors, got %T: %v", err, err)
+	}
+}

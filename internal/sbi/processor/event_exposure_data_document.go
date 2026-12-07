@@ -13,15 +13,13 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/util/metrics/sbi"
 )
 
-func (p *Processor) QueryEEDataProcedure(c *gin.Context, collName string, ueId string) {
-	filter := bson.M{"ueId": ueId}
-	data, pd := p.GetDataFromDB(collName, filter)
+func (p *Processor) QueryEEDataProcedure(c *gin.Context, ueId string) {
+	data, pd := dbResult(p.db.GetEeProfileData(c.Request.Context(), ueId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("QueryEEDataProcedure err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)

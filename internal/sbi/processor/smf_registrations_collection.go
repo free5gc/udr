@@ -13,17 +13,14 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
-	"github.com/free5gc/util/mongoapi"
 )
 
-func (p *Processor) QuerySmfRegListProcedure(c *gin.Context, collName string, ueId string) {
-	filter := bson.M{"ueId": ueId}
-	smfRegList, err := mongoapi.RestfulAPIGetMany(collName, filter, mongoapi.COLLATION_STRENGTH_IGNORE_CASE)
+func (p *Processor) QuerySmfRegListProcedure(c *gin.Context, ueId string) {
+	smfRegList, err := p.db.ListSmfRegistrations(c.Request.Context(), ueId)
 	if err != nil {
 		logger.DataRepoLog.Errorf("QuerySmfRegListProcedure err: %+v", err)
 		problemDetails := util.ProblemDetailsSystemFailure("Failed to query SMF registration list")
