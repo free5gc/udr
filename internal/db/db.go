@@ -12,4 +12,7 @@ var (
 
 type DbType string
 
-const DbTypeMongoDB DbType = "mongodb"
+const (
+	DbTypeMongoDB    DbType = "mongodb"
+	DbTypePostgreSQL DbType = "postgresql"
+)

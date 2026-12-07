@@ -452,8 +452,15 @@ func (c *Config) GetTLSVerify() bool {
 
 // DbConfig selects a database implementation without depending on internal/db.
 type DbConfig struct {
-	Type    string   `yaml:"type" valid:"required,in(mongodb)"`
-	Mongodb *Mongodb `yaml:"mongodb,omitempty" valid:"required"`
+	Type       string      `yaml:"type" valid:"required,in(mongodb|postgresql)"`
+	Mongodb    *Mongodb    `yaml:"mongodb,omitempty" valid:"optional"`
+	Postgresql *Postgresql `yaml:"postgresql,omitempty" valid:"optional"`
+}
+
+// Postgresql connects to an existing database and initialized UDR schema.
+type Postgresql struct {
+	Dsn    string `yaml:"dsn" valid:"required"`
+	Schema string `yaml:"schema,omitempty" valid:"optional"`
 }
 
 // GetDbConfig gives the new configuration precedence over deprecated fields.
@@ -466,14 +473,23 @@ func (c *Configuration) GetDbConfig() (*DbConfig, error) {
 	if cfg == nil {
 		cfg = &DbConfig{Type: string(c.DbConnectorType), Mongodb: c.Mongodb}
 	}
-	if cfg.Type != "mongodb" {
+	switch cfg.Type {
+	case "postgresql":
+		if cfg.Postgresql == nil {
+			return nil, fmt.Errorf("missing db.postgresql configuration")
+		}
+		if _, err := govalidator.ValidateStruct(cfg.Postgresql); err != nil {
+			return nil, err
+		}
+	case "mongodb":
+		if cfg.Mongodb == nil {
+			return nil, fmt.Errorf("missing db.mongodb configuration")
+		}
+		if _, err := govalidator.ValidateStruct(cfg.Mongodb); err != nil {
+			return nil, err
+		}
+	default:
 		return nil, fmt.Errorf("unsupported db type %q", cfg.Type)
-	}
-	if cfg.Mongodb == nil {
-		return nil, fmt.Errorf("missing db.mongodb configuration")
-	}
-	if _, err := govalidator.ValidateStruct(cfg.Mongodb); err != nil {
-		return nil, err
 	}
 	return cfg, nil
 }

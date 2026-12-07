@@ -37,6 +37,14 @@ linters:
               desc: "Use internal/db interfaces outside the MongoDB implementation."
             - pkg: go.mongodb.org/mongo-driver
               desc: "Keep MongoDB types inside internal/db/mongodb."
+        postgresql:
+          files:
+            - "$all"
+            - "!**/internal/db/postgresql/**"
+            - "!**/*_test.go"
+          deny:
+            - pkg: github.com/jackc/pgx
+              desc: "Keep PostgreSQL types inside internal/db/postgresql."
     staticcheck:
       checks:
         - all

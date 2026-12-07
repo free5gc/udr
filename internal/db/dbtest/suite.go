@@ -578,6 +578,36 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Equal(t, "keep", data["retained"])
 	})
 
+	t.Run("patch resource key", func(t *testing.T) {
+		require.NoError(t, store.PutAmf3gppRegistration(ctx, "key-before", db.Document{"ueId": "key-before"}))
+		original, updated, err := store.PatchAmf3gppRegistration(ctx, "key-before",
+			[]models.PatchItem{{Op: models.PatchOperation_REPLACE, Path: "/ueId", Value: "key-after"}})
+		require.ErrorIs(t, err, db.ErrNotFound)
+		require.Equal(t, "key-before", original["ueId"])
+		require.Nil(t, updated)
+		data, err := store.GetAmf3gppRegistration(ctx, "key-after")
+		require.NoError(t, err)
+		require.Equal(t, "key-after", data["ueId"])
+	})
+	t.Run("missing merge does not upsert", func(t *testing.T) {
+		err := store.MergePatchUePolicySet(ctx, "merge-absent", db.Document{"marker": "missing"})
+		require.Error(t, err)
+		require.NotErrorIs(t, err, db.ErrNotFound)
+		_, err = store.GetUePolicySet(ctx, "merge-absent")
+		require.ErrorIs(t, err, db.ErrNotFound)
+	})
+	t.Run("nested patch compatibility", func(t *testing.T) {
+		require.NoError(t, store.PutAmf3gppRegistration(ctx, "nested", db.Document{
+			"ueId": "nested", "nested": db.Document{"keep": true, "remove": true},
+		}))
+		original, updated, err := store.PatchAmf3gppRegistration(ctx, "nested",
+			[]models.PatchItem{{Op: models.PatchOperation_REMOVE, Path: "/nested/remove"}})
+		require.NoError(t, err)
+		require.Contains(t, original["nested"], "remove")
+		require.NotContains(t, updated["nested"], "remove")
+		require.Contains(t, updated["nested"], "keep")
+	})
+
 	t.Run("identity", func(t *testing.T) {
 		for _, key := range []string{"contract-seed", "contract-gpsi"} {
 			data, err := store.GetIdentityData(ctx, key)
@@ -647,6 +677,17 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		// Phase one deliberately preserves JSONPatchExtend's top-level update.
 		require.Equal(t, "after", data["field"])
 	})
+	t.Run("operator-specific patch key change", func(t *testing.T) {
+		require.NoError(t, store.PutUeOperatorSpecificData(ctx, "operator-before", db.Document{
+			"ueId": "operator-before", "operatorSpecificDataContainerMap": db.Document{"ueId": "operator-before"},
+		}))
+		require.NoError(t, store.PatchUeOperatorSpecificData(ctx, "operator-before",
+			[]models.PatchItem{{Op: models.PatchOperation_REPLACE, Path: "/ueId", Value: "operator-after"}}))
+		data, err := store.GetUeOperatorSpecificData(ctx, "operator-after")
+		require.NoError(t, err)
+		require.Equal(t, "operator-after", data["ueId"])
+	})
+
 	t.Run("influence queries", func(t *testing.T) {
 		_, err := store.PutInfluenceData(ctx, "query-id", db.Document{
 			"influenceId": "query-id", "dnn": "internet", "supi": "query-supi",
@@ -671,5 +712,28 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 			require.NoError(t, err)
 			require.Empty(t, data)
 		}
+	})
+	t.Run("influence group precedence and empty S-NSSAI", func(t *testing.T) {
+		_, err := store.PutInfluenceData(ctx, "group-query", db.Document{
+			"influenceId": "group-query", "interGroupId": "group-a", "supi": "supi-a", "dnn": "internet",
+		})
+		require.NoError(t, err)
+		data, err := store.ListInfluenceData(ctx, db.InfluenceDataQuery{
+			InfluenceIds: []string{"group-query"}, InternalGroupIds: []string{"group-b"}, Supis: []string{"supi-a"},
+		})
+		require.NoError(t, err)
+		require.Empty(t, data)
+		data, err = store.ListInfluenceData(ctx, db.InfluenceDataQuery{
+			InfluenceIds: []string{"group-query"}, InternalGroupIds: []string{"group-a"}, Supis: []string{"supi-b"},
+		})
+		require.NoError(t, err)
+		require.Len(t, data, 1)
+		data, err = store.ListInfluenceData(ctx, db.InfluenceDataQuery{
+			InfluenceIds: []string{"group-query"}, Dnns: []string{"INTERNET"},
+		})
+		require.NoError(t, err)
+		require.Empty(t, data)
+		_, err = store.ListInfluenceData(ctx, db.InfluenceDataQuery{Snssais: []models.Snssai{}})
+		require.Error(t, err)
 	})
 }
