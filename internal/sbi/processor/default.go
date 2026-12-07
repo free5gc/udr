@@ -95,6 +95,24 @@ func (p *Processor) GetApplicationDataPfdsFromDBProcedure(c *gin.Context, pfdsAp
 	c.JSON(http.StatusOK, matchedPfds)
 }
 
+// getPolicyDataForNotification decodes the stored representation before comparing
+// fragments. A missing document is allowed only when reading before an upsert.
+func (p *Processor) getPolicyDataForNotification(
+	collName string, filter bson.M, value interface{}, allowMissing bool,
+) *models.ProblemDetails {
+	data, pd := p.GetDataFromDB(collName, filter)
+	if pd != nil {
+		if allowMissing && pd.Status == http.StatusNotFound {
+			return nil
+		}
+		return pd
+	}
+	if err := json.Unmarshal(util.MapToByte(data), value); err != nil {
+		return util.ProblemDetailsSystemFailure("Invalid stored policy data")
+	}
+	return nil
+}
+
 func (p *Processor) PolicyDataBdtDataBdtReferenceIdDeleteProcedure(
 	c *gin.Context, collName string, bdtReferenceId string,
 ) {
@@ -124,6 +142,13 @@ func (p *Processor) PolicyDataBdtDataBdtReferenceIdPutProcedure(
 	putData["bdtReferenceId"] = bdtReferenceId
 	filter := bson.M{"bdtReferenceId": bdtReferenceId}
 
+	var original models.Udr_DR_BdtData
+	if pd := p.getPolicyDataForNotification(collName, filter, &original, true); pd != nil {
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+
 	existed, err := mongoapi.RestfulAPIPutOne(collName, filter, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("putApplicationDataIndividualPfdToDB err: %+v", err)
@@ -134,7 +159,15 @@ func (p *Processor) PolicyDataBdtDataBdtReferenceIdPutProcedure(
 	}
 
 	if existed {
-		PreHandlePolicyDataChangeNotification("", bdtReferenceId, bdtData)
+		// RestfulAPIPutOne uses $set, so omitted fields can remain in the DB.
+		// Compare the stored result rather than treating them as removals.
+		var modified models.Udr_DR_BdtData
+		if pd := p.getPolicyDataForNotification(collName, filter, &modified, false); pd != nil {
+			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+			c.JSON(int(pd.Status), pd)
+			return
+		}
+		PreHandlePolicyDataChangeNotification("", bdtReferenceId, modified, original)
 	}
 	c.JSON(http.StatusCreated, putData)
 }
@@ -270,6 +303,15 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.C
 		return
 	}
 
+	var original struct {
+		Data map[string]models.Udr_DR_OperatorSpecificDataContainer `json:"operatorSpecificDataContainerMap"`
+	}
+	if pd := p.getPolicyDataForNotification(collName, filter, &original, true); pd != nil {
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+
 	if err := mongoapi.RestfulAPIJSONPatchExtend(collName, filter, patchJSON,
 		"operatorSpecificDataContainerMap"); err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPatchProcedure err: %+v", err)
@@ -278,6 +320,15 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.C
 		c.JSON(int(pd.Status), pd)
 		return
 	}
+	var modified struct {
+		Data map[string]models.Udr_DR_OperatorSpecificDataContainer `json:"operatorSpecificDataContainerMap"`
+	}
+	if pd := p.getPolicyDataForNotification(collName, filter, &modified, false); pd != nil {
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+	PreHandlePolicyDataChangeNotification(ueId, "", modified.Data, original.Data)
 	c.Status(http.StatusNoContent)
 }
 
@@ -289,6 +340,15 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Con
 	putData := map[string]interface{}{"operatorSpecificDataContainerMap": OperatorSpecificDataContainer}
 	putData["ueId"] = ueId
 
+	var original struct {
+		Data map[string]models.Udr_DR_OperatorSpecificDataContainer `json:"operatorSpecificDataContainerMap"`
+	}
+	if pd := p.getPolicyDataForNotification(collName, filter, &original, true); pd != nil {
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+
 	_, err := mongoapi.RestfulAPIPutOne(collName, filter, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPutProcedure err: %+v", err)
@@ -297,6 +357,7 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Con
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
+	PreHandlePolicyDataChangeNotification(ueId, "", OperatorSpecificDataContainer, original.Data)
 	c.Status(http.StatusOK)
 }
 
@@ -404,6 +465,25 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 ) {
 	filter := bson.M{"ueId": ueId}
 
+	usageMonDataBefore, err := mongoapi.RestfulAPIGetMany(collName, filter)
+	if err != nil {
+		pd := util.ProblemDetailsSystemFailure("Failed to query SM policy usage monitoring data")
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+	var originalUsageMonData []models.Udr_DR_UsageMonData
+	if err := json.Unmarshal(util.MapArrayToByte(usageMonDataBefore), &originalUsageMonData); err != nil {
+		pd := util.ProblemDetailsSystemFailure("Invalid stored usage monitoring data")
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+	originalUmData := make(map[string]models.Udr_DR_UsageMonData, len(originalUsageMonData))
+	for _, data := range originalUsageMonData {
+		originalUmData[data.LimitId] = data
+	}
+
 	successAll := true
 	for k, usageMonData := range UsageMonData {
 		limitId := k
@@ -412,17 +492,20 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 			successAll = false
 		} else {
 			var usageMonData models.Udr_DR_UsageMonData
-			usageMonDataBsonM, pd := p.GetDataFromDB(collName, filter)
-			if pd != nil && pd.Status == http.StatusInternalServerError {
+			usageMonDataBsonM, pd := p.GetDataFromDB(collName, filterTmp)
+			if pd != nil {
 				logger.DataRepoLog.Errorf("PolicyDataUesUeIdSmDataPatchProcedure err: %s", pd.Detail)
 				c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 				c.JSON(int(pd.Status), pd)
 				return
 			}
 			if err := json.Unmarshal(util.MapToByte(usageMonDataBsonM), &usageMonData); err != nil {
-				logger.DataRepoLog.Warnln(err)
+				pd := util.ProblemDetailsSystemFailure("Invalid stored usage monitoring data")
+				c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+				c.JSON(int(pd.Status), pd)
+				return
 			}
-			PreHandlePolicyDataChangeNotification(ueId, limitId, usageMonData)
+			PreHandlePolicyDataChangeNotification(ueId, limitId, usageMonData, originalUmData[limitId])
 		}
 	}
 
@@ -488,7 +571,11 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 			return
 		}
 		smPolicyData.SmPolicySnssaiData = entries
-		PreHandlePolicyDataChangeNotification(ueId, "", smPolicyData)
+		// This endpoint only updates usage monitoring data; the other SM policy
+		// fields are unchanged and use the same canonical S-NSSAI keys.
+		originalSmPolicyData := smPolicyData
+		originalSmPolicyData.UmData = originalUmData
+		PreHandlePolicyDataChangeNotification(ueId, "", smPolicyData, originalSmPolicyData)
 		c.Status(http.StatusNoContent)
 		return
 	}
@@ -560,6 +647,13 @@ func (p *Processor) PolicyDataUesUeIdUePolicySetPatchProcedure(c *gin.Context, c
 	patchData["ueId"] = ueId
 	filter := bson.M{"ueId": ueId}
 
+	var original models.Udr_DR_UePolicySet
+	if pd := p.getPolicyDataForNotification(collName, filter, &original, true); pd != nil {
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+
 	if err := mongoapi.RestfulAPIMergePatch(collName, filter, patchData); err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdUePolicySetPatchProcedure err: %+v", err)
 		pd := util.ProblemDetailsModifyNotAllowed("")
@@ -583,7 +677,7 @@ func (p *Processor) PolicyDataUesUeIdUePolicySetPatchProcedure(c *gin.Context, c
 		c.JSON(int(pd.Status), pd)
 		return
 	}
-	PreHandlePolicyDataChangeNotification(ueId, "", uePolicySet)
+	PreHandlePolicyDataChangeNotification(ueId, "", uePolicySet, original)
 	c.Status(http.StatusNoContent)
 }
 
