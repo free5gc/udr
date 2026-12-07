@@ -552,3 +552,51 @@ func TestUDR_AuthenticationSubscriptionDatabaseResult(t *testing.T) {
 		})
 	}
 }
+
+func TestUDR_SmfRegistrationListDatabaseResult(t *testing.T) {
+	const ueId = "imsi-smf-registration-list-test"
+	for _, tc := range []struct {
+		name   string
+		data   []db.Document
+		err    error
+		status int
+	}{
+		{
+			name: "registrations", data: []db.Document{{"ueId": ueId, "pduSessionId": 1}},
+			status: http.StatusOK,
+		},
+		{name: "nil result", status: http.StatusOK},
+		{name: "empty list", data: []db.Document{}, status: http.StatusOK},
+		{
+			name: "database failure", err: errors.New("database unavailable"),
+			status: http.StatusInternalServerError,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			t.Cleanup(ctrl.Finish)
+			database := mocks.NewMockUdrDbOperation(ctrl)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			database.EXPECT().ListSmfRegistrations(ctx, ueId).Return(tc.data, tc.err)
+			server := setupHttpServer(t, database)
+			uri := factory.UdrDrResUriPrefix + "/subscription-data/" + ueId + "/20893/smf-registrations"
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
+			require.NoError(t, err)
+			rsp := httptest.NewRecorder()
+			server.ServeHTTP(rsp, req)
+			require.Equal(t, tc.status, rsp.Code, rsp.Body.String())
+			if tc.err == nil {
+				want, marshalErr := json.Marshal(tc.data)
+				require.NoError(t, marshalErr)
+				require.JSONEq(t, string(want), rsp.Body.String())
+			} else {
+				var got models.ProblemDetails
+				require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
+				require.Equal(t, int32(http.StatusInternalServerError), got.Status)
+				require.Equal(t, "SYSTEM_FAILURE", got.Cause)
+				require.Equal(t, "Failed to query SMF registration list", got.Detail)
+			}
+		})
+	}
+}
