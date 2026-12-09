@@ -303,15 +303,6 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.C
 		return
 	}
 
-	var original struct {
-		Data map[string]models.Udr_DR_OperatorSpecificDataContainer `json:"operatorSpecificDataContainerMap"`
-	}
-	if pd := p.getPolicyDataForNotification(collName, filter, &original, true); pd != nil {
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-		c.JSON(int(pd.Status), pd)
-		return
-	}
-
 	if err := mongoapi.RestfulAPIJSONPatchExtend(collName, filter, patchJSON,
 		"operatorSpecificDataContainerMap"); err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPatchProcedure err: %+v", err)
@@ -320,15 +311,6 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.C
 		c.JSON(int(pd.Status), pd)
 		return
 	}
-	var modified struct {
-		Data map[string]models.Udr_DR_OperatorSpecificDataContainer `json:"operatorSpecificDataContainerMap"`
-	}
-	if pd := p.getPolicyDataForNotification(collName, filter, &modified, false); pd != nil {
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-		c.JSON(int(pd.Status), pd)
-		return
-	}
-	PreHandlePolicyDataChangeNotification(ueId, "", modified.Data, original.Data)
 	c.Status(http.StatusNoContent)
 }
 
@@ -340,15 +322,6 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Con
 	putData := map[string]interface{}{"operatorSpecificDataContainerMap": OperatorSpecificDataContainer}
 	putData["ueId"] = ueId
 
-	var original struct {
-		Data map[string]models.Udr_DR_OperatorSpecificDataContainer `json:"operatorSpecificDataContainerMap"`
-	}
-	if pd := p.getPolicyDataForNotification(collName, filter, &original, true); pd != nil {
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-		c.JSON(int(pd.Status), pd)
-		return
-	}
-
 	_, err := mongoapi.RestfulAPIPutOne(collName, filter, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPutProcedure err: %+v", err)
@@ -357,7 +330,6 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Con
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
-	PreHandlePolicyDataChangeNotification(ueId, "", OperatorSpecificDataContainer, original.Data)
 	c.Status(http.StatusOK)
 }
 

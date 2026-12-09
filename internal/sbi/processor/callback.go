@@ -5,15 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"reflect"
 	"runtime/debug"
 	"strconv"
 	"strings"
 
-	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	DataRepository "github.com/free5gc/openapi/udr/DR"
 	udr_context "github.com/free5gc/udr/internal/context"
@@ -80,9 +77,6 @@ func PreHandlePolicyDataChangeNotification(ueId string, dataId string, value, or
 		policyDataChangeNotification.BdtRefId = dataId
 		policyDataChangeNotification.BdtData = &v
 		resourcePath = "/policy-data/bdt-data/" + url.PathEscape(dataId)
-	case map[string]models.Udr_DR_OperatorSpecificDataContainer:
-		policyDataChangeNotification.OpSpecDataMap = v
-		resourcePath += "/operator-specific-data"
 	default:
 		return
 	}
@@ -193,14 +187,6 @@ func SendPolicyDataChangeNotification(policyDataChangeNotification models.Udr_DR
 		}
 		policyDataChangeNotificationUrl := policyDataSubscription.NotificationUri
 
-		if notification.UeId != "" && strings.HasSuffix(resourceUri, "/operator-specific-data") &&
-			len(notification.OpSpecDataMap) == 0 && len(notification.ReportedFragments) == 0 {
-			if err = sendEmptyOperatorPolicyNotification(ctx, policyDataChangeNotificationUrl, notification); err != nil {
-				logger.SBILog.Errorln(err)
-			}
-			continue
-		}
-
 		configuration := DataRepository.NewConfiguration()
 		client := DataRepository.NewAPIClient(configuration)
 
@@ -219,42 +205,6 @@ func SendPolicyDataChangeNotification(policyDataChangeNotification models.Udr_DR
 			logger.SBILog.Errorln("Empty CreateIndividualPolicyDataSubscriptionPolicyDataChangeNotificationPost response")
 		}
 	}
-}
-
-// sendEmptyOperatorPolicyNotification preserves the empty resource representation
-// that the generated model's omitempty would discard. TS 29.519 allows an empty
-// OperatorSpecificData resource, but its notification schema requires a nonempty
-// opSpecDataMap. Sending {} deliberately relaxes that constraint to report the
-// actual state without falsely reporting resource deletion or losing the event.
-func sendEmptyOperatorPolicyNotification(ctx context.Context, uri string,
-	notification models.Udr_DR_PolicyDataChangeNotification,
-) error {
-	body := []struct {
-		models.Udr_DR_PolicyDataChangeNotification
-		OpSpecDataMap map[string]models.Udr_DR_OperatorSpecificDataContainer `json:"opSpecDataMap"`
-	}{{notification, map[string]models.Udr_DR_OperatorSpecificDataContainer{}}}
-	configuration := DataRepository.NewConfiguration()
-	request, err := openapi.PrepareRequest(ctx, configuration, uri, http.MethodPost, body,
-		map[string]string{"Content-Type": "application/json"}, nil, nil, "", "", nil)
-	if err != nil {
-		return err
-	}
-	response, err := openapi.CallAPI(configuration, request)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := response.Body.Close(); closeErr != nil {
-			logger.SBILog.Errorln(closeErr)
-		}
-	}()
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		return err
-	}
-	if response.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("empty operator policy notification failed: %s", response.Status)
-	}
-	return nil
 }
 
 // policyDataJSON preserves JSON numbers when comparing and reporting fragments.
