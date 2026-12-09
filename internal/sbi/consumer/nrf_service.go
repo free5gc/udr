@@ -168,6 +168,11 @@ func (ns *NrfService) processRegisterResponse(
 	}
 
 	if applyOAuth2 {
+		if oauth2 {
+			if err := openapi.ValidateOAuthTLS(string(udrContext.UriScheme), udrContext.NrfUri); err != nil {
+				return err
+			}
+		}
 		if err := udrContext.SetOAuth2Required(oauth2); err != nil {
 			return err
 		}

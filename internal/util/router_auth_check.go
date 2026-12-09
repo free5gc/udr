@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	udr_context "github.com/free5gc/udr/internal/context"
 	"github.com/free5gc/udr/internal/logger"
@@ -53,6 +54,13 @@ func NewRouterAuthorizationCheck(serviceName models.Nrf_NFMgmt_ServiceName) *Rou
 }
 
 func (rac *RouterAuthorizationCheck) Check(c *gin.Context, udrContext udr_context.NFContext) {
+	if requirement, ok := udrContext.(oauth2Requirement); ok && requirement.OAuth2Enabled() {
+		if err := openapi.VerifyOAuthClientCertificate(c.Request.TLS); err != nil {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+			c.Abort()
+			return
+		}
+	}
 	token := c.Request.Header.Get("Authorization")
 	err := udrContext.AuthorizationCheck(token, rac.serviceName)
 	if err != nil {
