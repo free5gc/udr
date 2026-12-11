@@ -27,9 +27,9 @@ func (p *Processor) CreateAuthenticationStatusProcedure(c *gin.Context, collName
 
 	if _, err := mongoapi.RestfulAPIPutOne(collName, filter, putData); err != nil {
 		logger.DataRepoLog.Errorf("CreateAuthenticationStatusProcedure err: %+v", err)
-		problemDetails := util.ProblemDetailsSystemFailure(err.Error())
+		problemDetails := util.ProblemDetailsSystemFailure("Failed to save authentication status")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
-		c.JSON(http.StatusInternalServerError, problemDetails)
+		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
 
