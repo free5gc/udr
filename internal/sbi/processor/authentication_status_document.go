@@ -29,6 +29,7 @@ func (p *Processor) CreateAuthenticationStatusProcedure(c *gin.Context, collName
 		logger.DataRepoLog.Errorf("CreateAuthenticationStatusProcedure err: %+v", err)
 		problemDetails := util.ProblemDetailsSystemFailure("Failed to save authentication status")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+		c.Header("Content-Type", "application/problem+json")
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
