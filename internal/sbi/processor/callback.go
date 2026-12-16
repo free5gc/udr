@@ -272,6 +272,11 @@ func filterPolicyDataNotification(subscription *models.Udr_DR_PolicyDataSubscrip
 		return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
 	}
 
+	// A selector alone does not enable an optional notification feature.
+	if _, err := policyDataSubscriptionFeatures(subscription); err != nil {
+		return models.Udr_DR_PolicyDataChangeNotification{}, false, err
+	}
+
 	// Fragment selectors must name a monitored resource (TS 29.519 5.4.2.24).
 	// Do not fall back to full notifications when a selector is malformed.
 	for _, resources := range [][]models.Udr_DR_ResourceItem{subscription.MonResItems, subscription.ExcludedResItems} {

@@ -211,10 +211,45 @@ func (p *Processor) PolicyDataSponsorConnectivityDataSponsorIdGetProcedure(c *gi
 	c.JSON(http.StatusOK, data)
 }
 
+// TS 29.504 table 6.1.8-1: partial notifications (10), operator-specific
+// map notifications (13), and excluded-property notifications (18).
+func policyDataSubscriptionFeatures(
+	subscription *models.Udr_DR_PolicyDataSubscription,
+) (openapi.SupportedFeature, error) {
+	requested, err := openapi.NewSupportedFeature(subscription.SupportedFeatures)
+	if err != nil {
+		return nil, fmt.Errorf("invalid supportedFeatures: %w", err)
+	}
+	supported := openapi.SupportedFeature{0x00, 0x12, 0x00}
+	// ExcludeNotification requires OpSpecDataMapNotification.
+	if requested.GetFeature(13) {
+		supported[0] = 0x02
+	}
+	negotiated := supported.NegotiateWith(requested)
+	if len(subscription.MonResItems) > 0 && !negotiated.GetFeature(10) {
+		return nil, fmt.Errorf("monResItems requires ConditionalSubscriptionwithPartialNotification")
+	}
+	if len(subscription.ExcludedResItems) > 0 && !negotiated.GetFeature(18) {
+		return nil, fmt.Errorf("excludedResItems requires ConditionalSubscriptionWithExcludeNotification " +
+			"and OpSpecDataMapNotification")
+	}
+	return negotiated, nil
+}
+
 func (p *Processor) PolicyDataSubsToNotifyPostProcedure(
 	c *gin.Context, PolicyDataSubscription models.Udr_DR_PolicyDataSubscription,
 ) {
 	udrSelf := udr_context.GetSelf()
+
+	features, err := policyDataSubscriptionFeatures(&PolicyDataSubscription)
+	if err != nil {
+		pd := util.ProblemDetailsMalformedReqSyntax(err.Error())
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+	if PolicyDataSubscription.SupportedFeatures != "" {
+		PolicyDataSubscription.SupportedFeatures = features.String()
+	}
 
 	target, ok := subscriptionCallbackTargetFromContext(
 		c,
@@ -251,6 +286,16 @@ func (p *Processor) PolicyDataSubsToNotifySubsIdPutProcedure(c *gin.Context, sub
 	policyDataSubscription models.Udr_DR_PolicyDataSubscription,
 ) {
 	udrSelf := udr_context.GetSelf()
+	features, err := policyDataSubscriptionFeatures(&policyDataSubscription)
+	if err != nil {
+		pd := util.ProblemDetailsMalformedReqSyntax(err.Error())
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+	if policyDataSubscription.SupportedFeatures != "" {
+		policyDataSubscription.SupportedFeatures = features.String()
+	}
+
 	if !udrSelf.PutPolicyDataSubscription(subsId, &policyDataSubscription) {
 		pd := util.ProblemDetailsNotFound("SUBSCRIPTION_NOT_FOUND")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
