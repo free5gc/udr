@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/free5gc/openapi/models"
 	DataRepository "github.com/free5gc/openapi/udr/DR"
@@ -73,6 +74,12 @@ func PreHandlePolicyDataChangeNotification(ueId string, dataId string, value, or
 		policyDataChangeNotification.SponsorId = dataId
 		policyDataChangeNotification.SponsorConnectivityData = &v
 		resourcePath = "/policy-data/sponsor-connectivity-data/" + url.PathEscape(dataId)
+	case map[string]models.Udr_DR_OperatorSpecificDataContainer:
+		policyDataChangeNotification.OpSpecDataMap = v
+		resourcePath += "/operator-specific-data"
+		// With map notifications the subscription identifies the resource;
+		// ueId is only applicable to the legacy opSpecData representation.
+		policyDataChangeNotification.UeId = ""
 	case models.Udr_DR_BdtData:
 		policyDataChangeNotification.BdtRefId = dataId
 		policyDataChangeNotification.BdtData = &v
@@ -231,6 +238,19 @@ func policyResourceMatches(monitored, resource string, descendants bool) bool {
 	if err != nil || mon.Opaque != "" || mon.Host == "" && mon.Scheme != "" {
 		return false
 	}
+	// A relative URI refers to this UDR, not to the origin of the other URI.
+	// Use the same origin when validating subscriptions and matching events.
+	if (mon.Host == "") != (res.Host == "") {
+		base, parseErr := url.Parse(udr_context.GetSelf().GetIPv4GroupUri(udr_context.NUDR_DR))
+		if parseErr != nil || base.Host == "" || base.Scheme == "" {
+			return false
+		}
+		if mon.Host == "" {
+			mon.Scheme, mon.Host = base.Scheme, base.Host
+		} else {
+			res.Scheme, res.Host = base.Scheme, base.Host
+		}
+	}
 	if mon.Host != "" && (!strings.EqualFold(mon.Host, res.Host) || !strings.EqualFold(mon.Scheme, res.Scheme)) {
 		return false
 	}
@@ -258,59 +278,55 @@ func policyResourceMatches(monitored, resource string, descendants bool) bool {
 	return policyData
 }
 
+func isOperatorSpecificDataResource(rawURI string) bool {
+	uri, err := url.Parse(rawURI)
+	if err != nil {
+		return false
+	}
+	segments := strings.Split(strings.TrimSuffix(uri.EscapedPath(), "/"), "/")
+	n := len(segments)
+	if n < 5 || segments[n-4] != "policy-data" || segments[n-3] != "ues" || segments[n-1] != "operator-specific-data" {
+		return false
+	}
+	ueID, err := url.PathUnescape(segments[n-2])
+	return err == nil && ueID != "" && ueID != "." && ueID != ".."
+}
+
 func filterPolicyDataNotification(subscription *models.Udr_DR_PolicyDataSubscription,
 	notification models.Udr_DR_PolicyDataChangeNotification, resourceUri string, original, modified interface{},
 ) (models.Udr_DR_PolicyDataChangeNotification, bool, error) {
-	matched := false
+	matched, exactMatch := false, false
 	for _, uri := range subscription.MonitoredResourceUris {
 		if policyResourceMatches(uri, resourceUri, true) {
 			matched = true
-			break
+		}
+		if policyResourceMatches(uri, resourceUri, false) {
+			exactMatch = true
 		}
 	}
 	if !matched || reflect.DeepEqual(original, modified) {
 		return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
 	}
 
-	// A selector alone does not enable an optional notification feature.
-	if _, err := policyDataSubscriptionFeatures(subscription); err != nil {
+	features, err := validatePolicyDataSubscription(subscription)
+	if err != nil {
 		return models.Udr_DR_PolicyDataChangeNotification{}, false, err
 	}
-
-	// Fragment selectors must name a monitored resource (TS 29.519 5.4.2.24).
-	// Do not fall back to full notifications when a selector is malformed.
-	for _, resources := range [][]models.Udr_DR_ResourceItem{subscription.MonResItems, subscription.ExcludedResItems} {
-		for _, resource := range resources {
-			inScope := false
-			for _, uri := range subscription.MonitoredResourceUris {
-				if policyResourceMatches(resource.MonResourceUri, uri, false) ||
-					policyResourceMatches(uri, resource.MonResourceUri, false) {
-					inScope = true
-					break
-				}
-			}
-			if !inScope || len(resource.Items) == 0 {
-				return models.Udr_DR_PolicyDataChangeNotification{}, false, fmt.Errorf("invalid policy fragment scope")
-			}
-			for _, item := range resource.Items {
-				if _, err := policyItemTokens(item); err != nil {
-					return models.Udr_DR_PolicyDataChangeNotification{}, false, err
-				}
-			}
-		}
+	if subscription.Expiry != nil && !time.Now().Before(*subscription.Expiry) {
+		return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
 	}
 
 	var fragments []models.Udr_DR_UpdatedItem
-	partial, changed := false, false
+	partial, ancestorPartial, changed := false, false, false
 	for _, resource := range subscription.MonResItems {
-		if !policyResourceMatches(resource.MonResourceUri, resourceUri, true) {
+		// Items are relative to their resource, not to one of its descendants.
+		if !policyResourceMatches(resource.MonResourceUri, resourceUri, false) {
+			if policyResourceMatches(resource.MonResourceUri, resourceUri, true) {
+				ancestorPartial = true
+			}
 			continue
 		}
 		partial = true
-		// Items are relative to their resource, not to one of its descendants.
-		if !policyResourceMatches(resource.MonResourceUri, resourceUri, false) {
-			return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
-		}
 		for _, item := range resource.Items {
 			tokens, err := policyItemTokens(item)
 			if err != nil {
@@ -330,7 +346,12 @@ func filterPolicyDataNotification(subscription *models.Udr_DR_PolicyDataSubscrip
 			}
 		}
 	}
+	// A parent fragment selector must not suppress an explicitly monitored child.
+	if !partial && ancestorPartial && !exactMatch {
+		return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
+	}
 
+	isOperatorSpecific := isOperatorSpecificDataResource(resourceUri)
 	var excluded []string
 	for _, resource := range subscription.ExcludedResItems {
 		if !policyResourceMatches(resource.MonResourceUri, resourceUri, true) {
@@ -338,7 +359,7 @@ func filterPolicyDataNotification(subscription *models.Udr_DR_PolicyDataSubscrip
 		}
 		// TS 29.519 restricts exclusions to OperatorSpecificData, on a
 		// different resource from any monResItems entry.
-		if partial || notification.OpSpecDataMap == nil ||
+		if partial || !isOperatorSpecific ||
 			!policyResourceMatches(resource.MonResourceUri, resourceUri, false) {
 			return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
 		}
@@ -356,11 +377,31 @@ func filterPolicyDataNotification(subscription *models.Udr_DR_PolicyDataSubscrip
 			ReportedFragments: []models.Udr_DR_NotificationItem{{ResourceId: resourceUri, NotifItems: fragments}},
 		}
 	}
-	notification.NotifId = subscription.NotifId
+	if !partial && isOperatorSpecific {
+		if !features.GetFeature(13) {
+			return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
+		}
+		// An empty map is not representable by opSpecDataMap (minProperties: 1).
+		if len(notification.OpSpecDataMap) == 0 {
+			return models.Udr_DR_PolicyDataChangeNotification{}, false,
+				fmt.Errorf("empty OperatorSpecificData cannot be represented by opSpecDataMap")
+		}
+		notification.UeId = ""
+	}
+	// In PolicyDataChangeNotification, notifId is applicable to feature 10
+	// (TS 29.519 5.4.2.11). The subscription itself requires it for 10 or 18.
+	if features.GetFeature(10) {
+		notification.NotifId = subscription.NotifId
+	} else {
+		notification.NotifId = ""
+	}
 	return notification, true, nil
 }
 
 func policyItemTokens(item string) ([]string, error) {
+	if item == "" {
+		return nil, nil // RFC 6901: the empty pointer selects the entire resource.
+	}
 	if !strings.HasPrefix(item, "/") {
 		return nil, fmt.Errorf("invalid policy resource item %q", item)
 	}

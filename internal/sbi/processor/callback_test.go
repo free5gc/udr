@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -41,7 +42,7 @@ func TestSendPolicyDataChangeNotificationScope(t *testing.T) {
 	defer server.Close()
 
 	subscriptions := map[string]models.Udr_DR_PolicyDataSubscription{
-		"full": {MonitoredResourceUris: []string{resourceUri}},
+		"full": {MonitoredResourceUris: []string{resourceUri}, SupportedFeatures: "200"},
 		"partial": {
 			MonitoredResourceUris: []string{resourceUri},
 			SupportedFeatures:     "200",
@@ -104,20 +105,29 @@ func TestSendPolicyDataChangeNotificationScope(t *testing.T) {
 }
 
 func TestPolicyResourceMatches(t *testing.T) {
-	const resource = "https://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/sm-data/limit-1"
+	self := udr_context.GetSelf()
+	originalScheme, originalAddress, originalPort := self.UriScheme, self.RegisterIPv4, self.SBIPort
+	self.UriScheme, self.RegisterIPv4, self.SBIPort = models.UriScheme_HTTPS, "127.0.0.1", 29504
+	t.Cleanup(func() {
+		self.UriScheme, self.RegisterIPv4, self.SBIPort = originalScheme, originalAddress, originalPort
+	})
+	const path = "/nudr-dr/v2/policy-data/ues/imsi-001/sm-data/limit-1"
+	resource := udr_context.GetSelf().GetIPv4GroupUri(udr_context.NUDR_DR) +
+		"/policy-data/ues/imsi-001/sm-data/limit-1"
+	parent := resource[:len(resource)-len("/limit-1")]
 	for _, tc := range []struct {
 		name, uri string
 		match     bool
 	}{
 		{"exact", resource, true},
 		{"relative-path", "/nudr-dr/v2/policy-data/ues/imsi-001/sm-data/limit-1", true},
-		{"collection", "https://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/sm-data", true},
+		{"collection", parent, true},
 		{"trailing-slash", resource + "/", true},
-		{"encoded-identifier", "https://udr.example/nudr-dr/v2/policy-data/ues/imsi-%3001/sm-data/limit-1", true},
-		{"other-ue", "https://udr.example/nudr-dr/v2/policy-data/ues/imsi-002/sm-data/limit-1", false},
-		{"identifier-prefix", "https://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/sm-data/limit", false},
+		{"encoded-identifier", strings.Replace(resource, "imsi-001", "imsi-%3001", 1), true},
+		{"other-ue", strings.Replace(resource, "imsi-001", "imsi-002", 1), false},
+		{"identifier-prefix", strings.TrimSuffix(resource, "-1"), false},
 		{"other-host", "https://another.example/nudr-dr/v2/policy-data/ues/imsi-001/sm-data", false},
-		{"other-scheme", "http://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/sm-data", false},
+		{"other-scheme", strings.Replace(resource, "https:", "http:", 1), false},
 		{"query", resource + "?ueId=imsi-002", false},
 		{"fragment", resource + "#subscCats", false},
 		{"empty", "", false},
@@ -128,9 +138,12 @@ func TestPolicyResourceMatches(t *testing.T) {
 			assert.Equal(t, tc.match, policyResourceMatches(tc.uri, resource, true))
 		})
 	}
+	assert.True(t, policyResourceMatches(resource, path, false))
+	assert.False(t, policyResourceMatches(path, "https://another.example"+path, false))
+	assert.False(t, policyResourceMatches("https://another.example"+path, path, false))
 	assert.False(t, policyResourceMatches("/nudr-dr/v2/policy-data/ues/imsi-001/sm-data", resource, false))
 	assert.False(t, policyResourceMatches("/nudr-dr/v2/policy-data/ues/imsi-001/sm-data",
-		"https://udr.example/nudr-dr/v2/policy-data/ues/imsi-001%2Fsm-data", true))
+		strings.Replace(parent, "imsi-001/sm-data", "imsi-001%2Fsm-data", 1), true))
 }
 
 func TestFilterPolicyDataNotificationFragments(t *testing.T) {
@@ -139,6 +152,7 @@ func TestFilterPolicyDataNotificationFragments(t *testing.T) {
 		name, item, before, after string
 		notify, invalid           bool
 	}{
+		{"root pointer", "", `{"pei":"old"}`, `{"pei":"new"}`, true, false},
 		{"changed", "/subscCats", `{"subscCats":["a"]}`, `{"subscCats":["b"]}`, true, false},
 		{"unchanged", "/subscCats", `{"subscCats":["a"],"pei":"x"}`, `{"subscCats":["a"],"pei":"y"}`, false, false},
 		{"removed", "/pei", `{"pei":"x"}`, `{}`, true, false},
@@ -152,10 +166,11 @@ func TestFilterPolicyDataNotificationFragments(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(tc.before), &before))
 			require.NoError(t, json.Unmarshal([]byte(tc.after), &after))
 			subscription := models.Udr_DR_PolicyDataSubscription{
+				NotificationUri:       "http://pcf.example/notify",
 				MonitoredResourceUris: []string{resource},
 				SupportedFeatures:     "200",
 				MonResItems: []models.Udr_DR_ResourceItem{{
-					MonResourceUri: "/nudr-dr/v2/policy-data/ues/imsi-001/ue-policy-set", Items: []string{tc.item},
+					MonResourceUri: resource, Items: []string{tc.item},
 				}},
 				NotifId: "fragment",
 			}
@@ -185,42 +200,47 @@ func TestFilterPolicyDataNotificationExclusions(t *testing.T) {
 	const resource = "http://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/operator-specific-data"
 	for _, tc := range []struct {
 		name, before, after string
-		notify              bool
+		notify, invalid     bool
 	}{
 		{
-			"excluded-only", `{"private":{"value":1},"public":{"value":1}}`,
-			`{"private":{"value":2},"public":{"value":1}}`, false,
+			"excluded-only", `{"private":{"dataType":"string","value":"old"},"public":{"dataType":"string","value":"old"}}`,
+			`{"private":{"dataType":"string","value":"new"},"public":{"dataType":"string","value":"old"}}`, false, false,
 		},
 		{
-			"other-change", `{"private":{"value":1},"public":{"value":1}}`,
-			`{"private":{"value":2},"public":{"value":2}}`, true,
+			"other-change", `{"private":{"dataType":"string","value":"old"},"public":{"dataType":"string","value":"old"}}`,
+			`{"private":{"dataType":"string","value":"new"},"public":{"dataType":"string","value":"new"}}`, true, false,
 		},
-		{"excluded-removal", `{"private":{"value":1}}`, `{}`, false},
-		{"other-removal", `{"public":{"value":1}}`, `{}`, true},
-		{"null-added", `{}`, `{"public":null}`, true},
-		{"empty-object-added", `{}`, `{"public":{}}`, true},
-		{"unchanged", `{"public":{"value":1}}`, `{"public":{"value":1}}`, false},
+		{"excluded-removal", `{"private":{"dataType":"string","value":"old"}}`, `{}`, false, false},
+		{"other-removal-empty-map", `{"public":{"dataType":"string","value":"old"}}`, `{}`, false, true},
+		{"null-added", `{}`, `{"public":{"dataType":"object","value":{"optional":null}}}`, true, false},
+		{"empty-object-added", `{}`, `{"public":{"dataType":"object","value":{}}}`, true, false},
+		{
+			"unchanged", `{"public":{"dataType":"string","value":"old"}}`,
+			`{"public":{"dataType":"string","value":"old"}}`, false, false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var before, after interface{}
 			require.NoError(t, json.Unmarshal([]byte(tc.before), &before))
 			require.NoError(t, json.Unmarshal([]byte(tc.after), &after))
-			notification := models.Udr_DR_PolicyDataChangeNotification{
-				UeId: "imsi-001",
-				OpSpecDataMap: map[string]models.Udr_DR_OperatorSpecificDataContainer{
-					"private": {Value: 2}, "public": {Value: 2},
-				},
-			}
+			var data map[string]models.Udr_DR_OperatorSpecificDataContainer
+			require.NoError(t, json.Unmarshal([]byte(tc.after), &data))
+			notification := models.Udr_DR_PolicyDataChangeNotification{OpSpecDataMap: data}
 			subscription := models.Udr_DR_PolicyDataSubscription{
-				MonitoredResourceUris: []string{resource},
-				SupportedFeatures:     "21000",
-				ExcludedResItems:      []models.Udr_DR_ResourceItem{{MonResourceUri: resource, Items: []string{"/private"}}},
+				NotificationUri:       "http://pcf.example/notify",
+				MonitoredResourceUris: []string{resource}, SupportedFeatures: "21000", NotifId: "excluded",
+				ExcludedResItems: []models.Udr_DR_ResourceItem{{MonResourceUri: resource, Items: []string{"/private"}}},
 			}
 			got, notify, err := filterPolicyDataNotification(&subscription, notification, resource, before, after)
+			if tc.invalid {
+				require.ErrorContains(t, err, "empty OperatorSpecificData")
+				assert.False(t, notify)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.notify, notify)
 			if notify {
-				assert.Equal(t, notification.OpSpecDataMap, got.OpSpecDataMap)
+				assert.Equal(t, data, got.OpSpecDataMap)
 				assert.Empty(t, got.ReportedFragments)
 			}
 		})
@@ -259,8 +279,10 @@ func TestFilterPolicyDataNotificationArrayExclusions(t *testing.T) {
 			afterJSON, err := policyDataJSON(after)
 			require.NoError(t, err)
 			subscription := models.Udr_DR_PolicyDataSubscription{
+				NotificationUri:       "http://pcf.example/notify",
 				MonitoredResourceUris: []string{resource},
 				SupportedFeatures:     "21000",
+				NotifId:               "excluded",
 				ExcludedResItems:      []models.Udr_DR_ResourceItem{{MonResourceUri: resource, Items: []string{tc.excluded}}},
 			}
 			notification := models.Udr_DR_PolicyDataChangeNotification{UeId: "imsi-001", OpSpecDataMap: after}
@@ -285,7 +307,9 @@ func TestFilterPolicyDataNotificationBdt(t *testing.T) {
 		{"http://udr.example/nudr-dr/v2/policy-data/bdt-data/bdt-2", false},
 		{"http://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/sm-data", false},
 	} {
-		subscription := models.Udr_DR_PolicyDataSubscription{MonitoredResourceUris: []string{tc.uri}}
+		subscription := models.Udr_DR_PolicyDataSubscription{
+			NotificationUri: "http://pcf.example/notify", MonitoredResourceUris: []string{tc.uri},
+		}
 		got, notify, err := filterPolicyDataNotification(&subscription, notification, resource, nil, map[string]interface{}{})
 		require.NoError(t, err)
 		assert.Equal(t, tc.notify, notify)
@@ -304,7 +328,8 @@ func TestFilterPolicyDataNotificationInvalidFragmentScope(t *testing.T) {
 		{MonResourceUri: "http://udr.example/nudr-dr/v2/policy-data/ues/imsi-002/sm-data", Items: []string{"/umData"}},
 	} {
 		subscription := models.Udr_DR_PolicyDataSubscription{
-			MonitoredResourceUris: []string{resource}, SupportedFeatures: "200",
+			NotificationUri:       "http://pcf.example/notify",
+			MonitoredResourceUris: []string{resource}, SupportedFeatures: "200", NotifId: "fragment",
 			MonResItems: []models.Udr_DR_ResourceItem{item},
 		}
 		_, notify, err := filterPolicyDataNotification(&subscription,
@@ -399,8 +424,10 @@ func TestPolicyDataSubscriptionFeatureNegotiation(t *testing.T) {
 	for _, tc := range []struct {
 		name, features, negotiated string
 		partial, excluded, invalid bool
+		missingID, wrongResource   bool
+		missingFeatures            bool
 	}{
-		{name: "legacy full subscription"},
+		{name: "missing creation features", missingFeatures: true},
 		{name: "zero full subscription", features: "0", negotiated: "000000"},
 		{name: "zero with partial", features: "0", partial: true, invalid: true},
 		{name: "missing with partial", partial: true, invalid: true},
@@ -411,23 +438,38 @@ func TestPolicyDataSubscriptionFeatureNegotiation(t *testing.T) {
 		{name: "zero with exclusion", features: "0", excluded: true, invalid: true},
 		{name: "exclusion missing dependency", features: "20000", excluded: true, invalid: true},
 		{name: "exclusion supported", features: "21000", negotiated: "021000", excluded: true},
+		{name: "exclusion wrong resource", features: "21000", excluded: true, wrongResource: true, invalid: true},
+		{name: "partial missing correlation", features: "200", partial: true, missingID: true, invalid: true},
+		{name: "partial capability missing correlation", features: "200", missingID: true, invalid: true},
+		{name: "exclusion missing correlation", features: "21000", excluded: true, missingID: true, invalid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			subscription := models.Udr_DR_PolicyDataSubscription{
 				NotificationUri: "http://pcf.example/notify", MonitoredResourceUris: []string{resource},
 				SupportedFeatures: tc.features,
+				NotifId:           "correlation",
+			}
+			if tc.missingID {
+				subscription.NotifId = ""
 			}
 			if tc.partial {
 				subscription.MonResItems = items
 			}
 			if tc.excluded {
 				subscription.ExcludedResItems = items
+				if !tc.wrongResource {
+					const operatorResource = "/policy-data/ues/imsi-001/operator-specific-data"
+					subscription.MonitoredResourceUris = []string{operatorResource}
+					subscription.ExcludedResItems = []models.Udr_DR_ResourceItem{
+						{MonResourceUri: operatorResource, Items: []string{"/private"}},
+					}
+				}
 			}
 			p := &Processor{}
 			c, w := newTestContext()
 			before := len(self.PolicyDataSubscriptions)
 			p.PolicyDataSubsToNotifyPostProcedure(c, subscription)
-			if tc.invalid {
+			if tc.invalid || tc.missingFeatures {
 				require.Equal(t, http.StatusBadRequest, w.Code)
 				assert.Len(t, self.PolicyDataSubscriptions, before)
 			} else {
@@ -460,6 +502,7 @@ func TestFilterPolicyDataNotificationRequiresNegotiatedFeature(t *testing.T) {
 	for _, features := range []string{"", "0", "1000", "invalid"} {
 		t.Run(features, func(t *testing.T) {
 			subscription := models.Udr_DR_PolicyDataSubscription{
+				NotificationUri:       "http://pcf.example/notify",
 				MonitoredResourceUris: []string{resource}, SupportedFeatures: features,
 				MonResItems: []models.Udr_DR_ResourceItem{{MonResourceUri: resource, Items: []string{"/subscCats"}}},
 			}
@@ -470,4 +513,235 @@ func TestFilterPolicyDataNotificationRequiresNegotiatedFeature(t *testing.T) {
 			assert.False(t, send)
 		})
 	}
+}
+
+func TestPolicyDataSubscriptionResourceValidation(t *testing.T) {
+	const base = "/nudr-dr/v2/policy-data/ues/imsi-001/"
+	const ue = base + "ue-policy-set"
+	const operator = base + "operator-specific-data"
+	item := func(uri string, paths ...string) []models.Udr_DR_ResourceItem {
+		return []models.Udr_DR_ResourceItem{{MonResourceUri: uri, Items: paths}}
+	}
+	self := udr_context.GetSelf()
+	originalScheme, originalAddress, originalPort := self.UriScheme, self.RegisterIPv4, self.SBIPort
+	self.UriScheme, self.RegisterIPv4, self.SBIPort = models.UriScheme_HTTPS, "127.0.0.1", 29504
+	t.Cleanup(func() {
+		self.UriScheme, self.RegisterIPv4, self.SBIPort = originalScheme, originalAddress, originalPort
+	})
+	absolute := self.GetIPv4GroupUri(udr_context.NUDR_DR) + "/policy-data/ues/imsi-001/"
+	originalSubscriptions := self.PolicyDataSubscriptions
+	originalID := self.PolicyDataSubscriptionIDGenerator
+	originalOAuth := self.OAuth2Required
+	self.PolicyDataSubscriptions = make(map[string]*udr_context.PolicyDataSubscriptionRecord)
+	self.PolicyDataSubscriptionIDGenerator = 1
+	self.OAuth2Required = false
+	t.Cleanup(func() {
+		self.PolicyDataSubscriptions = originalSubscriptions
+		self.PolicyDataSubscriptionIDGenerator = originalID
+		self.OAuth2Required = originalOAuth
+	})
+	for _, tc := range []struct {
+		name     string
+		uris     []string
+		partial  []models.Udr_DR_ResourceItem
+		excluded []models.Udr_DR_ResourceItem
+		valid    bool
+	}{
+		{"different resources", []string{ue, operator}, item(ue, "/subscCats"), item(operator, "/private"), true},
+		{"same resource", []string{operator}, item(operator, "/public"), item(operator, "/private"), false},
+		{"outside monitored resource", []string{ue}, item(operator, "/public"), nil, false},
+		{"excluded outside monitored resource", []string{ue}, nil, item(operator, "/private"), false},
+		{"empty items", []string{ue}, item(ue), nil, false},
+		{"invalid JSON pointer", []string{ue}, item(ue, "/bad~2key"), nil, false},
+		{"wrong excluded resource", []string{ue}, nil, item(ue, "/private"), false},
+		{"missing monitored resources", nil, nil, nil, false},
+		{"subscription resource", []string{"/nudr-dr/v2/policy-data/subs-to-notify/1"}, nil, nil, false},
+		{"absolute partial selector", []string{ue}, item(absolute+"ue-policy-set", "/subscCats"), nil, true},
+		{"relative partial selector", []string{absolute + "ue-policy-set"}, item(ue, "/subscCats"), nil, true},
+		{"absolute exclusion selector", []string{operator}, nil, item(absolute+"operator-specific-data", "/private"), true},
+		{"partial selector other host", []string{ue}, item("https://another.example"+ue, "/subscCats"), nil, false},
+		{
+			"excluded selector other host",
+			[]string{operator},
+			nil,
+			item("https://another.example"+operator, "/private"), false,
+		},
+		{
+			"relative selector other monitored host",
+			[]string{"https://another.example" + ue},
+			item(ue, "/subscCats"), nil, false,
+		},
+		{"partial selector other scheme", []string{ue}, item(strings.Replace(absolute, "https:", "http:", 1)+
+			"ue-policy-set", "/subscCats"), nil, false},
+		{"partial selector query", []string{ue}, item(ue+"?fields=pei", "/subscCats"), nil, false},
+		{"excluded selector fragment", []string{operator}, nil, item(operator+"#private", "/private"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subscription := models.Udr_DR_PolicyDataSubscription{
+				NotificationUri: "http://pcf.example/notify", SupportedFeatures: "21200", NotifId: "correlation",
+				MonitoredResourceUris: tc.uris, MonResItems: tc.partial, ExcludedResItems: tc.excluded,
+			}
+			p := &Processor{}
+			c, w := newTestContext()
+			p.PolicyDataSubsToNotifyPostProcedure(c, subscription)
+			if tc.valid {
+				require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+			} else {
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			}
+			original := models.Udr_DR_PolicyDataSubscription{
+				NotificationUri: "http://pcf.example/old", SupportedFeatures: "0", MonitoredResourceUris: []string{ue},
+			}
+			id := self.CreatePolicyDataSubscription(&original, udr_context.SubscriptionCallbackTarget{})
+			c, w = newTestContext()
+			p.PolicyDataSubsToNotifySubsIdPutProcedure(c, id, subscription)
+			if tc.valid {
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			} else {
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+				assert.Equal(t, &original, self.PolicyDataSubscriptions[id].Subscription)
+			}
+		})
+	}
+}
+
+func TestFilterPolicyDataNotificationOperatorFeatures(t *testing.T) {
+	const resource = "http://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/operator-specific-data"
+	before := map[string]interface{}{"public": map[string]interface{}{"value": "old"}}
+	subscription := models.Udr_DR_PolicyDataSubscription{
+		NotificationUri: "http://pcf.example/notify", MonitoredResourceUris: []string{resource},
+		SupportedFeatures: "0",
+	}
+	data := map[string]models.Udr_DR_OperatorSpecificDataContainer{
+		"public": {DataType: "string", Value: "new"},
+	}
+	notification := models.Udr_DR_PolicyDataChangeNotification{OpSpecDataMap: data}
+	_, send, err := filterPolicyDataNotification(&subscription, notification, resource, before, data)
+	require.NoError(t, err)
+	assert.False(t, send, "feature 13 must be negotiated before using opSpecDataMap")
+
+	subscription.SupportedFeatures = "1000"
+	notification.OpSpecDataMap = map[string]models.Udr_DR_OperatorSpecificDataContainer{}
+	_, send, err = filterPolicyDataNotification(&subscription, notification, resource, before, map[string]interface{}{})
+	require.Error(t, err, "an empty opSpecDataMap violates the Rel-17 minProperties constraint")
+	assert.False(t, send)
+
+	notification.OpSpecDataMap = nil
+	_, send, err = filterPolicyDataNotification(&subscription, notification, resource, before, nil)
+	require.Error(t, err, "a nil opSpecDataMap must not emit an empty notification")
+	assert.False(t, send)
+
+	partial := models.Udr_DR_PolicyDataSubscription{
+		NotificationUri: "http://pcf.example/notify", MonitoredResourceUris: []string{resource},
+		SupportedFeatures: "200", NotifId: "partial",
+		MonResItems: []models.Udr_DR_ResourceItem{{MonResourceUri: resource, Items: []string{"/public"}}},
+	}
+	got, send, err := filterPolicyDataNotification(&partial, notification, resource, before, nil)
+	require.NoError(t, err)
+	assert.True(t, send)
+	require.Len(t, got.ReportedFragments, 1)
+	assert.Equal(t, json.RawMessage("null"), got.ReportedFragments[0].NotifItems[0].Value)
+}
+
+func TestFilterPolicyDataNotificationParentAndChildMonResItems(t *testing.T) {
+	const parent = "http://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/sm-data"
+	const child = parent + "/limit-1"
+	subscription := models.Udr_DR_PolicyDataSubscription{
+		NotificationUri: "http://pcf.example/notify", SupportedFeatures: "200", NotifId: "nested",
+		MonitoredResourceUris: []string{parent, child},
+		MonResItems: []models.Udr_DR_ResourceItem{
+			{MonResourceUri: parent, Items: []string{"/umData"}},
+			{MonResourceUri: child, Items: []string{"/resetTime"}},
+		},
+	}
+	got, send, err := filterPolicyDataNotification(&subscription,
+		models.Udr_DR_PolicyDataChangeNotification{
+			UeId: "imsi-001", UsageMonId: "limit-1",
+			UsageMonData: &models.Udr_DR_UsageMonData{LimitId: "limit-1"},
+		},
+		child,
+		map[string]interface{}{"limitId": "limit-1", "resetTime": "t1"},
+		map[string]interface{}{"limitId": "limit-1", "resetTime": "t2"})
+	require.NoError(t, err)
+	require.True(t, send)
+	assert.Equal(t, "nested", got.NotifId)
+	require.Len(t, got.ReportedFragments, 1)
+	assert.Equal(t, child, got.ReportedFragments[0].ResourceId)
+	require.Len(t, got.ReportedFragments[0].NotifItems, 1)
+	assert.Equal(t, "/resetTime", got.ReportedFragments[0].NotifItems[0].Item)
+	assert.Equal(t, "t2", got.ReportedFragments[0].NotifItems[0].Value)
+}
+
+func TestFilterPolicyDataNotificationParentFragmentAndFullChild(t *testing.T) {
+	const parent = "http://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/sm-data"
+	const child = parent + "/limit-1"
+	data := models.Udr_DR_UsageMonData{LimitId: "limit-1"}
+	notification := models.Udr_DR_PolicyDataChangeNotification{
+		UeId: "imsi-001", UsageMonId: "limit-1", UsageMonData: &data,
+	}
+	for _, tc := range []struct {
+		name string
+		uris []string
+		send bool
+	}{
+		{"parent fragment only", []string{parent}, false},
+		{"explicit full child after parent", []string{parent, child}, true},
+		{"explicit full child before parent", []string{child, parent}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subscription := models.Udr_DR_PolicyDataSubscription{
+				NotificationUri: "http://pcf.example/notify", SupportedFeatures: "200", NotifId: "nested",
+				MonitoredResourceUris: tc.uris,
+				MonResItems: []models.Udr_DR_ResourceItem{{
+					MonResourceUri: parent, Items: []string{"/umData/other-limit"},
+				}},
+			}
+			got, send, err := filterPolicyDataNotification(&subscription, notification, child,
+				map[string]interface{}{"limitId": "limit-1", "resetTime": "t1"},
+				map[string]interface{}{"limitId": "limit-1", "resetTime": "t2"})
+			require.NoError(t, err)
+			require.Equal(t, tc.send, send)
+			if send {
+				notification.NotifId = "nested"
+				assert.Equal(t, notification, got)
+				assert.Empty(t, got.ReportedFragments)
+			}
+		})
+	}
+}
+
+func TestPolicyDataSubscriptionUpdateKeepsNegotiatedFeatures(t *testing.T) {
+	const resource = "/nudr-dr/v2/policy-data/ues/imsi-001/ue-policy-set"
+	self := udr_context.GetSelf()
+	originalSubscriptions := self.PolicyDataSubscriptions
+	originalID := self.PolicyDataSubscriptionIDGenerator
+	self.PolicyDataSubscriptions = make(map[string]*udr_context.PolicyDataSubscriptionRecord)
+	t.Cleanup(func() {
+		self.PolicyDataSubscriptions = originalSubscriptions
+		self.PolicyDataSubscriptionIDGenerator = originalID
+	})
+	subscription := models.Udr_DR_PolicyDataSubscription{
+		NotificationUri: "http://pcf.example/notify", SupportedFeatures: "000200", NotifId: "original",
+		MonitoredResourceUris: []string{resource},
+	}
+	id := self.CreatePolicyDataSubscription(&subscription, udr_context.SubscriptionCallbackTarget{})
+	update := subscription
+	update.SupportedFeatures = ""
+	update.NotifId = "updated"
+	p := &Processor{}
+	c, w := newTestContext()
+	p.PolicyDataSubsToNotifySubsIdPutProcedure(c, id, update)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	stored, ok := self.GetPolicyDataSubscription(id)
+	require.True(t, ok)
+	assert.Equal(t, "000200", stored.SupportedFeatures)
+	assert.Equal(t, "updated", stored.NotifId)
+
+	update.NotifId = ""
+	c, w = newTestContext()
+	p.PolicyDataSubsToNotifySubsIdPutProcedure(c, id, update)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	after, ok := self.GetPolicyDataSubscription(id)
+	require.True(t, ok)
+	assert.Equal(t, stored, after)
 }
