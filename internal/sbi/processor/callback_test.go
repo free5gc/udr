@@ -121,7 +121,7 @@ func TestPolicyResourceMatches(t *testing.T) {
 	}{
 		{"exact", resource, true},
 		{"relative-path", "/nudr-dr/v2/policy-data/ues/imsi-001/sm-data/limit-1", true},
-		{"collection", parent, true},
+		{"different parent resource", parent, false},
 		{"trailing-slash", resource + "/", true},
 		{"encoded-identifier", strings.Replace(resource, "imsi-001", "imsi-%3001", 1), true},
 		{"other-ue", strings.Replace(resource, "imsi-001", "imsi-002", 1), false},
@@ -135,15 +135,43 @@ func TestPolicyResourceMatches(t *testing.T) {
 		{"malformed", "%zz", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.match, policyResourceMatches(tc.uri, resource, true))
+			assert.Equal(t, tc.match, policyResourceMatches(tc.uri, resource))
 		})
 	}
-	assert.True(t, policyResourceMatches(resource, path, false))
-	assert.False(t, policyResourceMatches(path, "https://another.example"+path, false))
-	assert.False(t, policyResourceMatches("https://another.example"+path, path, false))
-	assert.False(t, policyResourceMatches("/nudr-dr/v2/policy-data/ues/imsi-001/sm-data", resource, false))
+	assert.True(t, policyResourceMatches(resource, path))
+	assert.False(t, policyResourceMatches(path, "https://another.example"+path))
+	assert.False(t, policyResourceMatches("https://another.example"+path, path))
+	assert.False(t, policyResourceMatches("/nudr-dr/v2/policy-data/ues/imsi-001/sm-data", resource))
 	assert.False(t, policyResourceMatches("/nudr-dr/v2/policy-data/ues/imsi-001/sm-data",
-		strings.Replace(parent, "imsi-001/sm-data", "imsi-001%2Fsm-data", 1), true))
+		strings.Replace(parent, "imsi-001/sm-data", "imsi-001%2Fsm-data", 1)))
+}
+
+func TestFilterPolicyDataNotificationResourceScope(t *testing.T) {
+	const parent = "http://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/sm-data"
+	const child = parent + "/limit-1"
+	for _, tc := range []struct {
+		name          string
+		uris          []string
+		parent, child bool
+	}{
+		{"SM policy only", []string{parent}, true, false},
+		{"usage monitoring only", []string{child}, false, true},
+		{"both resources", []string{parent, child}, true, true},
+		{"another usage entry", []string{parent + "/limit-2"}, false, false},
+		{"another UE", []string{strings.Replace(parent, "imsi-001", "imsi-002", 1)}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subscription := models.Udr_DR_PolicyDataSubscription{
+				NotificationUri: "http://pcf.example/notify", MonitoredResourceUris: tc.uris,
+			}
+			for uri, want := range map[string]bool{parent: tc.parent, child: tc.child} {
+				_, notify, err := filterPolicyDataNotification(&subscription,
+					models.Udr_DR_PolicyDataChangeNotification{}, uri, "before", "after")
+				require.NoError(t, err)
+				assert.Equal(t, want, notify, "resource: %s", uri)
+			}
+		})
+	}
 }
 
 func TestFilterPolicyDataNotificationFragments(t *testing.T) {

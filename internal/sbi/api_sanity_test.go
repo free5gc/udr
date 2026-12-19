@@ -573,6 +573,38 @@ func TestUDR_PolicyNotifications(t *testing.T) {
 	create("full", operator, "1000", "")
 	excludedLocation := create("excluded", operator, "21000",
 		`,"excludedResItems":[{"monResourceUri":"`+operator+`","items":["/private"]}]`)
+	for _, tc := range []struct {
+		field string
+		param string
+	}{
+		{"supportedFeatures", "/supportedFeatures"},
+		{"notificationUri", "/notificationUri"},
+		{"monitoredResourceUris", "/monitoredResourceUris"},
+		{"notifId", "/notifId"},
+	} {
+		body := map[string]interface{}{
+			"notificationUri": callbackServer.URL + "/missing", "notifId": "missing",
+			"supportedFeatures": "21000", "monitoredResourceUris": []string{operator},
+		}
+		delete(body, tc.field)
+		data, err := json.Marshal(body)
+		require.NoError(t, err)
+		for _, method := range []string{http.MethodPost, http.MethodPut} {
+			if method == http.MethodPut && tc.field == "supportedFeatures" {
+				continue // PUT retains the features negotiated during creation.
+			}
+			uri := prefix + "/policy-data/subs-to-notify"
+			if method == http.MethodPut {
+				uri = excludedLocation
+			}
+			w := request(method, uri, string(data), http.StatusBadRequest)
+			var problem models.ProblemDetails
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			require.Equal(t, "MANDATORY_IE_MISSING", problem.Cause)
+			require.Len(t, problem.InvalidParams, 1)
+			require.Equal(t, tc.param, problem.InvalidParams[0].Param)
+		}
+	}
 	create("partial", operator, "200",
 		`,"monResItems":[{"monResourceUri":"`+resourceURI+`","items":["/public/value"]}]`)
 	create("expired", operator, "1000", `,"expiry":"2000-01-01T00:00:00Z"`)
@@ -678,6 +710,9 @@ func TestUDR_PolicyNotifications(t *testing.T) {
 	require.NoError(t, err)
 	request(http.MethodPut, child,
 		`{"limitId":"limit-1","umLevel":"SESSION_LEVEL","resetTime":"2026-01-01T00:00:00Z"}`, http.StatusOK)
+	create("sm-only", parent, "0", "")
+	create("usage-only", child, "0", "")
+	create("usage-other", parent+"/limit-2", "0", "")
 	create("parent-partial", parent, "200",
 		`,"monResItems":[{"monResourceUri":"`+parent+`","items":["/umData/other-limit"]}]`)
 	request(http.MethodPost, prefix+"/policy-data/subs-to-notify",
@@ -691,6 +726,11 @@ func TestUDR_PolicyNotifications(t *testing.T) {
 		`"limitId":"limit-1","umLevel":"SESSION_LEVEL","resetTime":"2026-02-01T00:00:00Z"}`,
 		w.Body.String())
 	collect(map[string]string{
+		"/sm-only": `[{"ueId":"` + ue + `","smPolicyData":{"smPolicySnssaiData":{` +
+			`"1-010203":{"snssai":{"sst":1,"sd":"010203"}}},"umData":{"limit-1":{` +
+			`"limitId":"limit-1","umLevel":"SESSION_LEVEL","resetTime":"2026-02-01T00:00:00Z"}}}}]`,
+		"/usage-only": `[{"ueId":"` + ue + `","usageMonId":"limit-1",` +
+			`"usageMonData":{"limitId":"limit-1","umLevel":"SESSION_LEVEL","resetTime":"2026-02-01T00:00:00Z"}}]`,
 		"/mixed": `[{"notifId":"mixed","ueId":"` + ue + `","usageMonId":"limit-1",` +
 			`"usageMonData":{"limitId":"limit-1","umLevel":"SESSION_LEVEL","resetTime":"2026-02-01T00:00:00Z"}}]`,
 	})

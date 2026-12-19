@@ -213,14 +213,27 @@ func (p *Processor) PolicyDataSponsorConnectivityDataSponsorIdGetProcedure(c *gi
 	c.JSON(http.StatusOK, data)
 }
 
+func policySubscriptionMissingIE(param string) *models.ProblemDetails {
+	pd := util.ProblemDetailsMalformedReqSyntax(param + " is required")
+	pd.Cause = "MANDATORY_IE_MISSING"
+	pd.InvalidParams = []models.InvalidParam{{Param: param, Reason: "is required"}}
+	return pd
+}
+
 // TS 29.504 table 6.1.8-1: partial notifications (10), operator-specific
 // map notifications (13), and excluded-property notifications (18).
 func validatePolicyDataSubscription(
 	subscription *models.Udr_DR_PolicyDataSubscription,
-) (openapi.SupportedFeature, error) {
+) (openapi.SupportedFeature, *models.ProblemDetails) {
+	if subscription.NotificationUri == "" {
+		return nil, policySubscriptionMissingIE("/notificationUri")
+	}
+	if subscription.MonitoredResourceUris == nil {
+		return nil, policySubscriptionMissingIE("/monitoredResourceUris")
+	}
 	requested, err := openapi.NewSupportedFeature(subscription.SupportedFeatures)
 	if err != nil {
-		return nil, fmt.Errorf("invalid supportedFeatures: %w", err)
+		return nil, util.ProblemDetailsMalformedReqSyntax("invalid supportedFeatures: " + err.Error())
 	}
 	supported := openapi.SupportedFeature{0x00, 0x12, 0x00}
 	// ExcludeNotification requires OpSpecDataMapNotification.
@@ -229,52 +242,57 @@ func validatePolicyDataSubscription(
 	}
 	negotiated := supported.NegotiateWith(requested)
 	if len(subscription.MonResItems) > 0 && !negotiated.GetFeature(10) {
-		return nil, fmt.Errorf("monResItems requires ConditionalSubscriptionwithPartialNotification")
+		return nil, util.ProblemDetailsMalformedReqSyntax(
+			"monResItems requires ConditionalSubscriptionwithPartialNotification")
 	}
 	if len(subscription.ExcludedResItems) > 0 && !negotiated.GetFeature(18) {
-		return nil, fmt.Errorf("excludedResItems requires ConditionalSubscriptionWithExcludeNotification " +
-			"and OpSpecDataMapNotification")
+		return nil, util.ProblemDetailsMalformedReqSyntax(
+			"excludedResItems requires ConditionalSubscriptionWithExcludeNotification " +
+				"and OpSpecDataMapNotification")
 	}
 	if (negotiated.GetFeature(10) || negotiated.GetFeature(18)) && subscription.NotifId == "" {
-		return nil, fmt.Errorf("notifId is required for conditional policy notifications")
+		return nil, policySubscriptionMissingIE("/notifId")
 	}
 	callback, err := url.Parse(subscription.NotificationUri)
 	if err != nil || callback.Host == "" || (callback.Scheme != "http" && callback.Scheme != "https") ||
 		len(subscription.MonitoredResourceUris) == 0 {
-		return nil, fmt.Errorf("a callback URI and monitoredResourceUris are required")
+		return nil, util.ProblemDetailsMalformedReqSyntax(
+			"a valid callback URI and nonempty monitoredResourceUris are required")
 	}
 	for _, uri := range subscription.MonitoredResourceUris {
-		if !policyResourceMatches(uri, uri, false) ||
+		if !policyResourceMatches(uri, uri) ||
 			strings.Contains(strings.TrimSuffix(uri, "/"), "/policy-data/subs-to-notify") {
-			return nil, fmt.Errorf("invalid monitored policy resource URI %q", uri)
+			return nil, util.ProblemDetailsMalformedReqSyntax(
+				fmt.Sprintf("invalid monitored policy resource URI %q", uri))
 		}
 	}
 	for _, resources := range [][]models.Udr_DR_ResourceItem{subscription.MonResItems, subscription.ExcludedResItems} {
 		for _, resource := range resources {
 			inScope := false
 			for _, uri := range subscription.MonitoredResourceUris {
-				if policyResourceMatches(resource.MonResourceUri, uri, false) {
+				if policyResourceMatches(resource.MonResourceUri, uri) {
 					inScope = true
 					break
 				}
 			}
 			if !inScope || len(resource.Items) == 0 {
-				return nil, fmt.Errorf("invalid policy fragment scope")
+				return nil, util.ProblemDetailsMalformedReqSyntax("invalid policy fragment scope")
 			}
 			for _, item := range resource.Items {
 				if _, err := policyItemTokens(item); err != nil {
-					return nil, err
+					return nil, util.ProblemDetailsMalformedReqSyntax(err.Error())
 				}
 			}
 		}
 	}
 	for _, excluded := range subscription.ExcludedResItems {
 		if !isOperatorSpecificDataResource(excluded.MonResourceUri) {
-			return nil, fmt.Errorf("excludedResItems is only applicable to OperatorSpecificData")
+			return nil, util.ProblemDetailsMalformedReqSyntax("excludedResItems is only applicable to OperatorSpecificData")
 		}
 		for _, monitored := range subscription.MonResItems {
-			if policyResourceMatches(excluded.MonResourceUri, monitored.MonResourceUri, false) {
-				return nil, fmt.Errorf("monResItems and excludedResItems must refer to different resources")
+			if policyResourceMatches(excluded.MonResourceUri, monitored.MonResourceUri) {
+				return nil, util.ProblemDetailsMalformedReqSyntax(
+					"monResItems and excludedResItems must refer to different resources")
 			}
 		}
 	}
@@ -287,14 +305,13 @@ func (p *Processor) PolicyDataSubsToNotifyPostProcedure(
 	udrSelf := udr_context.GetSelf()
 
 	if PolicyDataSubscription.SupportedFeatures == "" {
-		pd := util.ProblemDetailsMalformedReqSyntax("supportedFeatures is required in a subscription POST")
+		pd := policySubscriptionMissingIE("/supportedFeatures")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
 	}
-	features, err := validatePolicyDataSubscription(&PolicyDataSubscription)
-	if err != nil {
-		pd := util.ProblemDetailsMalformedReqSyntax(err.Error())
+	features, pd := validatePolicyDataSubscription(&PolicyDataSubscription)
+	if pd != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
@@ -348,9 +365,8 @@ func (p *Processor) PolicyDataSubsToNotifySubsIdPutProcedure(c *gin.Context, sub
 	if policyDataSubscription.SupportedFeatures == "" {
 		policyDataSubscription.SupportedFeatures = previous.SupportedFeatures
 	}
-	features, err := validatePolicyDataSubscription(&policyDataSubscription)
-	if err != nil {
-		pd := util.ProblemDetailsMalformedReqSyntax(err.Error())
+	features, pd := validatePolicyDataSubscription(&policyDataSubscription)
+	if pd != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return

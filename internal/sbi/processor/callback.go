@@ -227,9 +227,9 @@ func policyDataJSON(value interface{}) (interface{}, error) {
 	return result, err
 }
 
-// Match URI path segments, never an identifier prefix. Absolute URIs must also
-// address the same UDR; queries and fragments are not policy resource selectors.
-func policyResourceMatches(monitored, resource string, descendants bool) bool {
+// Match the same resource URI, never a parent resource or identifier prefix.
+// Absolute URIs must address the same UDR; queries and fragments are not policy resource selectors.
+func policyResourceMatches(monitored, resource string) bool {
 	mon, err := url.Parse(monitored)
 	if err != nil || monitored == "" || mon.RawQuery != "" || mon.ForceQuery || mon.Fragment != "" || mon.User != nil {
 		return false
@@ -260,7 +260,7 @@ func policyResourceMatches(monitored, resource string, descendants bool) bool {
 		return false
 	}
 	monSegments, resSegments := strings.Split(monPath, "/"), strings.Split(resPath, "/")
-	if len(monSegments) > len(resSegments) || !descendants && len(monSegments) != len(resSegments) {
+	if len(monSegments) != len(resSegments) {
 		return false
 	}
 	policyData := false
@@ -295,35 +295,30 @@ func isOperatorSpecificDataResource(rawURI string) bool {
 func filterPolicyDataNotification(subscription *models.Udr_DR_PolicyDataSubscription,
 	notification models.Udr_DR_PolicyDataChangeNotification, resourceUri string, original, modified interface{},
 ) (models.Udr_DR_PolicyDataChangeNotification, bool, error) {
-	matched, exactMatch := false, false
+	matched := false
 	for _, uri := range subscription.MonitoredResourceUris {
-		if policyResourceMatches(uri, resourceUri, true) {
+		if policyResourceMatches(uri, resourceUri) {
 			matched = true
-		}
-		if policyResourceMatches(uri, resourceUri, false) {
-			exactMatch = true
+			break
 		}
 	}
 	if !matched || reflect.DeepEqual(original, modified) {
 		return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
 	}
 
-	features, err := validatePolicyDataSubscription(subscription)
-	if err != nil {
-		return models.Udr_DR_PolicyDataChangeNotification{}, false, err
+	features, pd := validatePolicyDataSubscription(subscription)
+	if pd != nil {
+		return models.Udr_DR_PolicyDataChangeNotification{}, false, fmt.Errorf("invalid policy subscription: %s", pd.Detail)
 	}
 	if subscription.Expiry != nil && !time.Now().Before(*subscription.Expiry) {
 		return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
 	}
 
 	var fragments []models.Udr_DR_UpdatedItem
-	partial, ancestorPartial, changed := false, false, false
+	partial, changed := false, false
 	for _, resource := range subscription.MonResItems {
 		// Items are relative to their resource, not to one of its descendants.
-		if !policyResourceMatches(resource.MonResourceUri, resourceUri, false) {
-			if policyResourceMatches(resource.MonResourceUri, resourceUri, true) {
-				ancestorPartial = true
-			}
+		if !policyResourceMatches(resource.MonResourceUri, resourceUri) {
 			continue
 		}
 		partial = true
@@ -346,21 +341,15 @@ func filterPolicyDataNotification(subscription *models.Udr_DR_PolicyDataSubscrip
 			}
 		}
 	}
-	// A parent fragment selector must not suppress an explicitly monitored child.
-	if !partial && ancestorPartial && !exactMatch {
-		return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
-	}
-
 	isOperatorSpecific := isOperatorSpecificDataResource(resourceUri)
 	var excluded []string
 	for _, resource := range subscription.ExcludedResItems {
-		if !policyResourceMatches(resource.MonResourceUri, resourceUri, true) {
+		if !policyResourceMatches(resource.MonResourceUri, resourceUri) {
 			continue
 		}
 		// TS 29.519 restricts exclusions to OperatorSpecificData, on a
 		// different resource from any monResItems entry.
-		if partial || !isOperatorSpecific ||
-			!policyResourceMatches(resource.MonResourceUri, resourceUri, false) {
+		if partial || !isOperatorSpecific {
 			return models.Udr_DR_PolicyDataChangeNotification{}, false, nil
 		}
 		excluded = append(excluded, resource.Items...)
