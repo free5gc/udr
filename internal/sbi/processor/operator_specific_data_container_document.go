@@ -35,7 +35,7 @@ func (p *Processor) PatchOperSpecDataProcedure(
 		c.JSON(int(pd.Status), pd)
 		return
 	}
-	PreHandleOnDataChangeNotify(ueId, CurrentResourceUri, patchItem, origValue, newValue)
+	PreHandleOnDataChangeNotify(ueId, c.Request.URL.EscapedPath(), patchItem, origValue, newValue)
 	c.Status(http.StatusNoContent)
 }
 

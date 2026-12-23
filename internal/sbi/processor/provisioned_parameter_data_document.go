@@ -32,6 +32,6 @@ func (p *Processor) ModifyPpDataProcedure(c *gin.Context, collName string, ueId 
 		c.JSON(int(pd.Status), pd)
 		return
 	}
-	PreHandleOnDataChangeNotify(ueId, CurrentResourceUri, patchItem, origValue, newValue)
+	PreHandleOnDataChangeNotify(ueId, c.Request.URL.EscapedPath(), patchItem, origValue, newValue)
 	c.Status(http.StatusNoContent)
 }

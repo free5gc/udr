@@ -36,7 +36,7 @@ func (p *Processor) ModifyAuthenticationProcedure(
 		c.JSON(http.StatusInternalServerError, problemDetails)
 		return
 	}
-	PreHandleOnDataChangeNotify(ueId, CurrentResourceUri, patchItem, origValue, newValue)
+	PreHandleOnDataChangeNotify(ueId, c.Request.URL.EscapedPath(), patchItem, origValue, newValue)
 	c.Status(http.StatusNoContent)
 }
 
