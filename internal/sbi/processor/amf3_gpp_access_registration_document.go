@@ -36,7 +36,7 @@ func (p *Processor) AmfContext3gppProcedure(
 		return
 	}
 
-	PreHandleOnDataChangeNotify(ueId, CurrentResourceUri, patchItem, origValue, newValue)
+	PreHandleOnDataChangeNotify(ueId, c.Request.URL.EscapedPath(), patchItem, origValue, newValue)
 	c.Status(http.StatusNoContent)
 }
 

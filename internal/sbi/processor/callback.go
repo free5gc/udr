@@ -4,17 +4,17 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"strings"
 
 	"github.com/free5gc/openapi/models"
 	DataRepository "github.com/free5gc/openapi/udr/DR"
 	udr_context "github.com/free5gc/udr/internal/context"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
+	"github.com/free5gc/udr/pkg/factory"
 )
 
-var CurrentResourceUri string
-
-func PreHandleOnDataChangeNotify(ueId string, resourceId string, patchItems []models.PatchItem,
+func PreHandleOnDataChangeNotify(ueId string, resourcePath string, patchItems []models.PatchItem,
 	origValue map[string]interface{}, newValue map[string]interface{},
 ) {
 	notifyItems := []models.NotifyItem{}
@@ -32,8 +32,9 @@ func PreHandleOnDataChangeNotify(ueId string, resourceId string, patchItems []mo
 	}
 
 	notifyItem := models.NotifyItem{
-		ResourceId: resourceId,
-		Changes:    changes,
+		ResourceId: udr_context.GetSelf().GetIPv4GroupUri(udr_context.NUDR_DR) +
+			strings.TrimPrefix(resourcePath, factory.UdrDrResUriPrefix),
+		Changes: changes,
 	}
 
 	notifyItems = append(notifyItems, notifyItem)
