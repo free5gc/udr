@@ -1,7 +1,9 @@
 package mongodb
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 
 	"go.mongodb.org/mongo-driver/bson"
 
@@ -46,6 +48,19 @@ func (m MongoDbConnector) PatchDataToDBAndNotify(
 	}
 
 	return
+}
+
+// ReplaceDataInDB uses ReplaceOne, so that a filter on other fields than the key acts as a
+// compare-and-swap: MongoDB checks it and writes the document in one atomic operation.
+func (m MongoDbConnector) ReplaceDataInDB(
+	collName string, filter bson.M, doc map[string]interface{},
+) (matched bool, err error) {
+	result, err := mongoapi.Client.Database(m.Name).Collection(collName).ReplaceOne(
+		context.Background(), filter, doc)
+	if err != nil {
+		return false, fmt.Errorf("ReplaceDataInDB err: %w", err)
+	}
+	return result.MatchedCount > 0, nil
 }
 
 func (m MongoDbConnector) GetDataFromDB(
