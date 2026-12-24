@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/sbi/processor"
@@ -46,6 +47,8 @@ func NewServer(udr UDR, tlsKeyLogPath string) *Server {
 		logger.SBILog.Errorf("bind Router Error: %+v", err)
 		panic("Server initialization failed")
 	}
+
+	openapi.ConfigureOAuthServerTLS(s.httpServer)
 
 	return s
 }
