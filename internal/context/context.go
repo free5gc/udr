@@ -324,6 +324,20 @@ func (context *UDRContext) CreatePolicyDataSubscription(
 	return newSubscriptionID
 }
 
+// GetPolicyDataSubscription returns the immutable subscription currently stored
+// for the ID. PUT replaces records, so callers can read it after releasing the lock.
+func (context *UDRContext) GetPolicyDataSubscription(
+	subsId string,
+) (*models.Udr_DR_PolicyDataSubscription, bool) {
+	context.mtx.RLock()
+	defer context.mtx.RUnlock()
+	record, ok := context.PolicyDataSubscriptions[subsId]
+	if !ok || record == nil || record.Subscription == nil {
+		return nil, false
+	}
+	return record.Subscription, true
+}
+
 // PutPolicyDataSubscription replaces the record instead of writing through it,
 // so a snapshot taken before the PUT never observes a half-updated record.
 func (context *UDRContext) PutPolicyDataSubscription(
