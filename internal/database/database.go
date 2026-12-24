@@ -20,6 +20,9 @@ const (
 type DbConnector interface {
 	PatchDataToDBAndNotify(collName string, ueId string, patchItem []models.PatchItem, filter bson.M) (
 		map[string]interface{}, map[string]interface{}, error)
+	// ReplaceDataInDB replaces the document selected by filter with doc in one atomic operation.
+	// matched is false, and nothing is written, if no document matches filter.
+	ReplaceDataInDB(collName string, filter bson.M, doc map[string]interface{}) (matched bool, err error)
 	GetDataFromDB(collName string, filter bson.M) (map[string]interface{}, *models.ProblemDetails)
 	GetDataFromDBWithArg(collName string, filter bson.M, strength int) (map[string]interface{}, *models.ProblemDetails)
 	DeleteDataFromDB(collName string, filter bson.M)

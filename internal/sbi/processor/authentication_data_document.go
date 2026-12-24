@@ -10,8 +10,12 @@
 package processor
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 
+	jsonpatch "github.com/evanphx/json-patch"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/bson"
 
@@ -25,6 +29,11 @@ func (p *Processor) ModifyAuthenticationProcedure(
 	c *gin.Context, collName string, ueId string, patchItem []models.PatchItem,
 ) {
 	logger.ProcLog.Debugf("ModifyAuthenticationProcedure: %s %v", ueId, patchItem)
+
+	if hasSqnTest(patchItem) {
+		p.modifyAuthWithSqnTest(c, collName, ueId, patchItem)
+		return
+	}
 
 	var err error
 	var origValue, newValue map[string]interface{}
@@ -54,4 +63,141 @@ func (p *Processor) QueryAuthSubsDataProcedure(c *gin.Context, collName string, 
 		return
 	}
 	c.JSON(http.StatusOK, data)
+}
+
+const sqnPath = "/sequenceNumber/sqn"
+
+// hasSqnTest reports whether the patch tests the SQN. Such a patch is applied as a compare-and-swap
+// on the stored SQN (free5gc/free5gc#1463).
+func hasSqnTest(patchItem []models.PatchItem) bool {
+	return sqnTestIndex(patchItem) >= 0
+}
+
+// modifyAuthWithSqnTest applies the patch in memory and writes the result back only if the stored
+// SQN is still the one that was read, so that two concurrent updates of the same SQN cannot both
+// succeed. A failed test, or an SQN changed in the meantime, is reported in a PatchResult.
+func (p *Processor) modifyAuthWithSqnTest(
+	c *gin.Context, collName string, ueId string, patchItem []models.PatchItem,
+) {
+	filter := bson.M{"ueId": ueId}
+	origValue, pd := p.GetDataFromDB(collName, filter)
+	if pd != nil {
+		writeModifyAuthProblem(c, pd)
+		return
+	}
+
+	newValue, failed, err := applyPatchItems(origValue, patchItem)
+	if err != nil {
+		logger.DataRepoLog.Errorf("ModifyAuthenticationProcedure err: %+v", err)
+		problemDetails := util.ProblemDetailsModifyNotAllowed("")
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+		c.JSON(http.StatusInternalServerError, problemDetails)
+		return
+	}
+	if failed >= 0 {
+		logger.DataRepoLog.Warnf("ModifyAuthenticationProcedure: test of %s failed for %s, patch not applied",
+			patchItem[failed].Path, ueId)
+		writeTestFailed(c, patchItem[failed].Path, fmt.Sprintf(
+			"test operation failed: the stored value differs from the tested value (failed operation index= %d)",
+			failed))
+		return
+	}
+
+	// Compare with the SQN that was read, not with the tested value: an earlier operation of the
+	// patch may have changed the SQN before it was tested. A missing SQN is matched by nil.
+	var storedSqn interface{}
+	if seq, ok := origValue["sequenceNumber"].(map[string]interface{}); ok {
+		storedSqn = seq["sqn"]
+	}
+	delete(newValue, "_id")
+	matched, err := p.ReplaceDataInDB(collName, bson.M{"ueId": ueId, "sequenceNumber.sqn": storedSqn}, newValue)
+	if err != nil {
+		logger.DataRepoLog.Errorf("ModifyAuthenticationProcedure err: %+v", err)
+		problemDetails := util.ProblemDetailsModifyNotAllowed("")
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+		c.JSON(http.StatusInternalServerError, problemDetails)
+		return
+	}
+	if !matched {
+		// Either the document was deleted or its SQN was changed since it was read.
+		if _, pd = p.GetDataFromDB(collName, filter); pd != nil {
+			writeModifyAuthProblem(c, pd)
+			return
+		}
+		logger.DataRepoLog.Warnf("ModifyAuthenticationProcedure: SQN of %s has changed, patch not applied", ueId)
+		writeTestFailed(c, sqnPath, fmt.Sprintf(
+			"test operation failed: the stored value was changed by another request (failed operation index= %d)",
+			sqnTestIndex(patchItem)))
+		return
+	}
+
+	// "test" changes nothing, so subscribers are only notified of the other operations.
+	changes := make([]models.PatchItem, 0, len(patchItem))
+	for _, item := range patchItem {
+		if item.Op != models.PatchOperation_TEST {
+			changes = append(changes, item)
+		}
+	}
+	PreHandleOnDataChangeNotify(ueId, CurrentResourceUri, changes, origValue, newValue)
+	c.Status(http.StatusNoContent)
+}
+
+// applyPatchItems applies the items to doc one by one, so that a failed "test" can be reported with
+// its index in failed; failed is -1 if every item applied. Any other failure is returned in err.
+// doc itself is not modified.
+func applyPatchItems(doc map[string]interface{}, patchItem []models.PatchItem) (
+	patched map[string]interface{}, failed int, err error,
+) {
+	current, err := json.Marshal(doc)
+	if err != nil {
+		return nil, -1, err
+	}
+	for i, item := range patchItem {
+		var raw, next []byte
+		var op jsonpatch.Patch
+		if raw, err = json.Marshal([]models.PatchItem{item}); err != nil {
+			return nil, -1, err
+		}
+		if op, err = jsonpatch.DecodePatch(raw); err != nil {
+			return nil, -1, fmt.Errorf("patch item %d: %w", i, err)
+		}
+		if next, err = op.Apply(current); err != nil {
+			if item.Op == models.PatchOperation_TEST && errors.Is(err, jsonpatch.ErrTestFailed) {
+				return nil, i, nil
+			}
+			return nil, -1, fmt.Errorf("patch item %d: %w", i, err)
+		}
+		current = next
+	}
+	if err = json.Unmarshal(current, &patched); err != nil {
+		return nil, -1, err
+	}
+	return patched, -1, nil
+}
+
+// sqnTestIndex returns the index of the first "test" of the SQN, or -1. The path must match
+// exactly: /sequenceNumberX/sqn or /sequenceNumber/sqn/x is not the SQN.
+func sqnTestIndex(patchItem []models.PatchItem) int {
+	for i, item := range patchItem {
+		if item.Op == models.PatchOperation_TEST && item.Path == sqnPath {
+			return i
+		}
+	}
+	return -1
+}
+
+func writeTestFailed(c *gin.Context, path, reason string) {
+	c.JSON(http.StatusOK, models.PatchResult{
+		Report: []models.ReportItem{{Path: path, Reason: reason}},
+	})
+}
+
+func writeModifyAuthProblem(c *gin.Context, pd *models.ProblemDetails) {
+	if pd.Status == http.StatusNotFound {
+		logger.DataRepoLog.Warnf("ModifyAuthenticationProcedure err: %s", pd.Title)
+	} else {
+		logger.DataRepoLog.Errorf("ModifyAuthenticationProcedure err: %s", pd.Detail)
+	}
+	c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+	c.JSON(int(pd.Status), pd)
 }
