@@ -9,8 +9,8 @@ import (
 )
 
 func GinProblemJson(c *gin.Context, pd *models.ProblemDetails) {
-	c.JSON(int(pd.Status), pd)
 	c.Writer.Header().Set("Content-Type", "application/problem+json")
+	c.JSON(int(pd.Status), pd)
 }
 
 func EmptyUeIdProblemJson(c *gin.Context) {

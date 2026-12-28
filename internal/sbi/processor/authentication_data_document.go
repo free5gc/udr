@@ -22,21 +22,20 @@ import (
 )
 
 func (p *Processor) ModifyAuthenticationProcedure(
-	c *gin.Context, collName string, ueId string, patchItem []models.PatchItem,
+	c *gin.Context, collName string, ueId string, patchJSON []byte,
 ) {
-	logger.ProcLog.Debugf("ModifyAuthenticationProcedure: %s %v", ueId, patchItem)
+	logger.ProcLog.Debugf("ModifyAuthenticationProcedure: %s", ueId)
 
-	var err error
+	var pd *models.ProblemDetails
 	var origValue, newValue map[string]interface{}
 	filter := bson.M{"ueId": ueId}
-	if origValue, newValue, err = p.PatchDataToDBAndNotify(collName, ueId, patchItem, filter); err != nil {
-		logger.DataRepoLog.Errorf("ModifyAuthenticationProcedure err: %+v", err)
-		problemDetails := util.ProblemDetailsModifyNotAllowed("")
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
-		c.JSON(http.StatusInternalServerError, problemDetails)
+	if origValue, newValue, pd = p.PatchDataToDBAndNotify(collName, ueId, patchJSON, filter); pd != nil {
+		logger.DataRepoLog.Errorf("ModifyAuthenticationProcedure err: %+v", pd.Detail)
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		util.GinProblemJson(c, pd)
 		return
 	}
-	PreHandleOnDataChangeNotify(ueId, c.Request.URL.EscapedPath(), patchItem, origValue, newValue)
+	PreHandleOnDataChangeNotify(ueId, c.Request.URL.EscapedPath(), origValue, newValue)
 	c.Status(http.StatusNoContent)
 }
 
