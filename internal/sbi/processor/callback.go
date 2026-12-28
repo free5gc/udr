@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,35 +18,83 @@ import (
 	udr_context "github.com/free5gc/udr/internal/context"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
+	"github.com/free5gc/udr/pkg/factory"
 )
 
-var CurrentResourceUri string
-
-func PreHandleOnDataChangeNotify(ueId string, resourceId string, patchItems []models.PatchItem,
+func PreHandleOnDataChangeNotify(ueId string, resourcePath string,
 	origValue map[string]interface{}, newValue map[string]interface{},
 ) {
-	notifyItems := []models.NotifyItem{}
-	changes := []models.ChangeItem{}
-
-	for _, patchItem := range patchItems {
+	// Report the persisted representation, not the PATCH instructions: copy,
+	// move and array edits may have different notification representations.
+	original, err := policyDataJSON(origValue)
+	if err != nil {
+		logger.SBILog.Errorln(err)
+		return
+	}
+	modified, err := policyDataJSON(newValue)
+	if err != nil {
+		logger.SBILog.Errorln(err)
+		return
+	}
+	before, beforeOK := original.(map[string]interface{})
+	after, afterOK := modified.(map[string]interface{})
+	if !beforeOK || !afterOK {
+		return
+	}
+	keys := make(map[string]struct{})
+	for key := range before {
+		keys[key] = struct{}{}
+	}
+	for key := range after {
+		keys[key] = struct{}{}
+	}
+	orderedKeys := make([]string, 0, len(keys))
+	for key := range keys {
+		if key != "ueId" { // MongoDB lookup metadata is not part of the resource.
+			orderedKeys = append(orderedKeys, key)
+		}
+	}
+	sort.Strings(orderedKeys)
+	var changes []models.ChangeItem
+	for _, key := range orderedKeys {
+		oldValue, existed := before[key]
+		value, exists := after[key]
+		if existed == exists && reflect.DeepEqual(oldValue, value) {
+			continue
+		}
 		change := models.ChangeItem{
-			Op:        models.ChangeType(patchItem.Op),
-			Path:      patchItem.Path,
-			From:      patchItem.From,
-			OrigValue: origValue,
-			NewValue:  newValue,
+			Op:   models.ChangeType_REPLACE,
+			Path: "/" + strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1"),
+		}
+		if !existed {
+			change.Op = models.ChangeType_ADD
+		} else {
+			change.OrigValue = oldValue
+			if oldValue == nil {
+				change.OrigValue = json.RawMessage("null")
+			}
+		}
+		if !exists {
+			change.Op = models.ChangeType_REMOVE
+		} else {
+			change.NewValue = value
+			if value == nil {
+				change.NewValue = json.RawMessage("null")
+			}
 		}
 		changes = append(changes, change)
 	}
-
-	notifyItem := models.NotifyItem{
-		ResourceId: resourceId,
-		Changes:    changes,
+	if len(changes) == 0 {
+		return
 	}
 
-	notifyItems = append(notifyItems, notifyItem)
+	notifyItem := models.NotifyItem{
+		ResourceId: udr_context.GetSelf().GetIPv4GroupUri(udr_context.NUDR_DR) +
+			strings.TrimPrefix(resourcePath, factory.UdrDrResUriPrefix),
+		Changes: changes,
+	}
 
-	go SendOnDataChangeNotify(ueId, notifyItems)
+	go SendOnDataChangeNotify(ueId, []models.NotifyItem{notifyItem})
 }
 
 func PreHandlePolicyDataChangeNotification(ueId string, dataId string, value, original interface{}) {
@@ -125,19 +174,46 @@ func SendOnDataChangeNotify(ueId string, notifyItems []models.NotifyItem) {
 			continue
 		}
 		subscriptionDataSubscription := record.Subscription
-		if ueId == subscriptionDataSubscription.UeId {
+		if subscriptionDataSubscription.UeId != "" && ueId != subscriptionDataSubscription.UeId ||
+			subscriptionDataSubscription.Expiry != nil && !time.Now().Before(*subscriptionDataSubscription.Expiry) {
+			continue
+		}
+		var subscribedItems []models.NotifyItem
+		for _, item := range notifyItems {
+			for _, monitored := range subscriptionDataSubscription.MonitoredResourceUris {
+				// TS 29.505 5.4.2.5: ignore base URI differences introduced by an SCP.
+				uri, err := url.Parse(monitored)
+				resource, resourceErr := url.Parse(item.ResourceId)
+				if err != nil || resourceErr != nil || uri.Fragment != "" {
+					continue
+				}
+				monPath, resPath := uri.Path, resource.Path
+				monStart := strings.Index(monPath, "/subscription-data/")
+				resStart := strings.Index(resPath, "/subscription-data/")
+				if monStart >= 0 && resStart >= 0 && monPath[monStart:] == resPath[resStart:] {
+					subscribedItems = append(subscribedItems, item)
+					break
+				}
+			}
+		}
+		if len(subscribedItems) > 0 {
 			ctx := context.Background()
 
 			onDataChangeNotifyUrl := subscriptionDataSubscription.CallbackReference
 
 			dataChangeReq := DataRepository.SubscriptionDataSubscriptionsOnDataChangeRequest{
 				RequestBody: &models.Udr_DR_DataChangeNotify{
-					UeId: ueId,
-					OriginalCallbackReference: []string{
-						subscriptionDataSubscription.OriginalCallbackReference,
-					},
-					NotifyItems: notifyItems,
+					UeId:            ueId,
+					NotifyItems:     subscribedItems,
+					SdmSubscription: subscriptionDataSubscription.SdmSubscription,
 				},
+			}
+			originalCallback := subscriptionDataSubscription.OriginalCallbackReference
+			if originalCallback == "" && subscriptionDataSubscription.SdmSubscription != nil {
+				originalCallback = subscriptionDataSubscription.SdmSubscription.CallbackReference
+			}
+			if originalCallback != "" {
+				dataChangeReq.RequestBody.OriginalCallbackReference = []string{originalCallback}
 			}
 			rsp, err := client.SubsToNotifyCollectionApi.SubscriptionDataSubscriptionsOnDataChange(
 				ctx, onDataChangeNotifyUrl, &dataChangeReq)
@@ -323,12 +399,12 @@ func filterPolicyDataNotification(subscription *models.Udr_DR_PolicyDataSubscrip
 		}
 		partial = true
 		for _, item := range resource.Items {
-			tokens, err := policyItemTokens(item)
+			tokens, err := util.JSONPointerTokens(item)
 			if err != nil {
 				return models.Udr_DR_PolicyDataChangeNotification{}, false, err
 			}
-			before, beforeExists := policyItemValue(original, tokens)
-			after, afterExists := policyItemValue(modified, tokens)
+			before, beforeExists := util.JSONPointerValue(original, tokens)
+			after, afterExists := util.JSONPointerValue(modified, tokens)
 			if beforeExists != afterExists || !reflect.DeepEqual(before, after) {
 				changed = true
 			}
@@ -385,50 +461,6 @@ func filterPolicyDataNotification(subscription *models.Udr_DR_PolicyDataSubscrip
 		notification.NotifId = ""
 	}
 	return notification, true, nil
-}
-
-func policyItemTokens(item string) ([]string, error) {
-	if item == "" {
-		return nil, nil // RFC 6901: the empty pointer selects the entire resource.
-	}
-	if !strings.HasPrefix(item, "/") {
-		return nil, fmt.Errorf("invalid policy resource item %q", item)
-	}
-	tokens := strings.Split(item[1:], "/")
-	for i, token := range tokens {
-		for j := 0; j < len(token); j++ {
-			if token[j] == '~' {
-				if j+1 == len(token) || token[j+1] != '0' && token[j+1] != '1' {
-					return nil, fmt.Errorf("invalid policy resource item %q", item)
-				}
-				j++
-			}
-		}
-		tokens[i] = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
-	}
-	return tokens, nil
-}
-
-func policyItemValue(value interface{}, tokens []string) (interface{}, bool) {
-	for _, token := range tokens {
-		switch data := value.(type) {
-		case map[string]interface{}:
-			var exists bool
-			value, exists = data[token]
-			if !exists {
-				return nil, false
-			}
-		case []interface{}:
-			index, err := strconv.Atoi(token)
-			if err != nil || index < 0 || index >= len(data) || strconv.Itoa(index) != token {
-				return nil, false
-			}
-			value = data[index]
-		default:
-			return nil, false
-		}
-	}
-	return value, true
 }
 
 func policyChangeOutsideExcluded(original, modified interface{}, path string, excluded []string) bool {

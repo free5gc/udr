@@ -23,19 +23,18 @@ import (
 )
 
 func (p *Processor) AmfContextNon3gppProcedure(
-	c *gin.Context, ueId string, collName string, patchItem []models.PatchItem,
+	c *gin.Context, ueId string, collName string, patchJSON []byte,
 	filter bson.M,
 ) {
-	var err error
+	var pd *models.ProblemDetails
 	var origValue, newValue map[string]interface{}
-	if origValue, newValue, err = p.PatchDataToDBAndNotify(collName, ueId, patchItem, filter); err != nil {
-		logger.DataRepoLog.Errorf("AmfContextNon3gppProcedure err: %+v", err)
-		pd := util.ProblemDetailsSystemFailure(err.Error())
+	if origValue, newValue, pd = p.PatchDataToDBAndNotify(collName, ueId, patchJSON, filter); pd != nil {
+		logger.DataRepoLog.Errorf("AmfContextNon3gppProcedure err: %+v", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-		c.JSON(int(pd.Status), pd)
+		util.GinProblemJson(c, pd)
 		return
 	}
-	PreHandleOnDataChangeNotify(ueId, CurrentResourceUri, patchItem, origValue, newValue)
+	PreHandleOnDataChangeNotify(ueId, c.Request.URL.EscapedPath(), origValue, newValue)
 	c.Status(http.StatusNoContent)
 }
 

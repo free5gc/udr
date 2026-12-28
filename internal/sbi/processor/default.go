@@ -279,7 +279,7 @@ func validatePolicyDataSubscription(
 				return nil, util.ProblemDetailsMalformedReqSyntax("invalid policy fragment scope")
 			}
 			for _, item := range resource.Items {
-				if _, err := policyItemTokens(item); err != nil {
+				if _, err := util.JSONPointerTokens(item); err != nil {
 					return nil, util.ProblemDetailsMalformedReqSyntax(err.Error())
 				}
 			}

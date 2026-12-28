@@ -7,13 +7,87 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/free5gc/openapi/models"
 	udr_context "github.com/free5gc/udr/internal/context"
+	"github.com/free5gc/udr/internal/util"
 )
+
+// TS 29.505 5.4.2.5-6: resource scope and expiry determine recipients;
+// originalCallbackReference is conditional, not an array containing an empty URI.
+func TestSendOnDataChangeNotifyScope(t *testing.T) {
+	const ueId = "imsi-208930000001440"
+	const path = "/nudr-dr/v2/subscription-data/" + ueId + "/pp-data"
+	const resource = "http://udr.example" + path
+	self := udr_context.GetSelf()
+	originalSubscriptions := self.SubscriptionDataSubscriptions
+	originalID := self.SubscriptionDataSubscriptionIDGenerator
+	self.SubscriptionDataSubscriptions = make(map[string]*udr_context.SubscriptionDataSubscriptionRecord)
+	t.Cleanup(func() {
+		self.SubscriptionDataSubscriptions = originalSubscriptions
+		self.SubscriptionDataSubscriptionIDGenerator = originalID
+	})
+	var mu sync.Mutex
+	received := make(map[string]models.Udr_DR_DataChangeNotify)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body models.Udr_DR_DataChangeNotify
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode callback: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		assert.Equal(t, http.MethodPost, r.Method)
+		mu.Lock()
+		received[r.URL.Path] = body
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	defer server.Close()
+	expired := time.Now().Add(-time.Hour)
+	subscriptions := map[string]models.Udr_DR_SubscriptionDataSubscriptions{
+		"absolute": {UeId: ueId, MonitoredResourceUris: []string{resource}},
+		"relative": {MonitoredResourceUris: []string{path}},
+		"scp": {
+			UeId: ueId, MonitoredResourceUris: []string{"https://scp.example/prefix" + path},
+			OriginalCallbackReference: "https://nf.example/data-change",
+		},
+		"other-ue":       {UeId: "imsi-208930000001441", MonitoredResourceUris: []string{resource}},
+		"other-resource": {UeId: ueId, MonitoredResourceUris: []string{resource + "-other"}},
+		"expired":        {UeId: ueId, MonitoredResourceUris: []string{resource}, Expiry: &expired},
+		"empty-scope":    {UeId: ueId},
+	}
+	for name, subscription := range subscriptions {
+		subscription.CallbackReference = server.URL + "/" + name
+		id := self.CreateSubscriptionDataSubscription(&subscription, udr_context.SubscriptionCallbackTarget{})
+		t.Cleanup(func() { self.DeleteSubscriptionDataSubscription(id) })
+	}
+	item := models.NotifyItem{ResourceId: resource, Changes: []models.ChangeItem{
+		{Op: models.ChangeType_REPLACE, Path: "/supportedFeatures", NewValue: "2"},
+	}}
+	other := models.NotifyItem{ResourceId: resource + "-unsubscribed", Changes: item.Changes}
+	SendOnDataChangeNotify(ueId, []models.NotifyItem{item, other})
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, received, 3)
+	for _, name := range []string{"absolute", "relative", "scp"} {
+		body, ok := received["/"+name]
+		require.True(t, ok, name)
+		assert.Equal(t, ueId, body.UeId)
+		assert.Equal(t, []models.NotifyItem{item}, body.NotifyItems)
+		if name == "scp" {
+			assert.Equal(t, []string{"https://nf.example/data-change"}, body.OriginalCallbackReference)
+		} else {
+			assert.Empty(t, body.OriginalCallbackReference)
+		}
+	}
+}
 
 func TestSendPolicyDataChangeNotificationScope(t *testing.T) {
 	const resourceUri = "http://udr.example/nudr-dr/v2/policy-data/ues/imsi-001/ue-policy-set"
@@ -370,9 +444,9 @@ func TestFilterPolicyDataNotificationInvalidFragmentScope(t *testing.T) {
 func TestPolicyDataJSONPreservesNumbers(t *testing.T) {
 	data, err := policyDataJSON(map[string]interface{}{"volume": uint64(9007199254740993)})
 	require.NoError(t, err)
-	tokens, err := policyItemTokens("/volume")
+	tokens, err := util.JSONPointerTokens("/volume")
 	require.NoError(t, err)
-	value, found := policyItemValue(data, tokens)
+	value, found := util.JSONPointerValue(data, tokens)
 	require.True(t, found)
 	assert.Equal(t, json.Number("9007199254740993"), value)
 }

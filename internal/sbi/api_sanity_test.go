@@ -40,7 +40,7 @@ func setupHttpServer(t *testing.T) *gin.Engine {
 	factory.UdrConfig = &factory.Config{
 		Configuration: &factory.Configuration{
 			DbConnectorType: "mongodb",
-			Mongodb:         &factory.Mongodb{},
+			Mongodb:         &factory.Mongodb{Name: "test5gc"},
 			Sbi: &factory.Sbi{
 				BindingIPv4: "127.0.0.1",
 				Port:        8000,

@@ -755,8 +755,6 @@ func Index(c *gin.Context) {
 
 // HTTPAmfContext3gpp - To modify the AMF context data of a UE using 3gpp access in the UDR
 func (s *Server) HandleAmfContext3gpp(c *gin.Context) {
-	var patchItemArray []models.PatchItem
-
 	requestBody, err := c.GetRawData()
 	if err != nil {
 		problemDetail := models.ProblemDetails{
@@ -767,21 +765,7 @@ func (s *Server) HandleAmfContext3gpp(c *gin.Context) {
 		}
 		logger.DataRepoLog.Errorf("Get Request Body error: %+v", err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetail.Cause)
-		c.JSON(http.StatusInternalServerError, problemDetail)
-		return
-	}
-
-	err = openapi.Deserialize(&patchItemArray, requestBody, "application/json")
-	if err != nil {
-		problemDetail := "[Request Body] " + err.Error()
-		rsp := models.ProblemDetails{
-			Title:  "Malformed request syntax",
-			Status: http.StatusBadRequest,
-			Detail: problemDetail,
-		}
-		logger.DataRepoLog.Errorln(problemDetail)
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, http.StatusText(int(rsp.Status)))
-		c.JSON(http.StatusBadRequest, rsp)
+		util.GinProblemJson(c, &problemDetail)
 		return
 	}
 
@@ -793,7 +777,7 @@ func (s *Server) HandleAmfContext3gpp(c *gin.Context) {
 		return
 	}
 
-	s.Processor().AmfContext3gppProcedure(c, collName, ueId, patchItemArray)
+	s.Processor().AmfContext3gppProcedure(c, collName, ueId, requestBody)
 }
 
 // HTTPCreateAmfContext3gpp - To store the AMF context data of a UE using 3gpp access in the UDR
@@ -861,8 +845,6 @@ func (s *Server) HandleQueryAmfContext3gpp(c *gin.Context) {
 
 // HTTPAmfContextNon3gpp - To modify the AMF context data of a UE using non 3gpp access in the UDR
 func (s *Server) HandleAmfContextNon3gpp(c *gin.Context) {
-	var patchItemArray []models.PatchItem
-
 	requestBody, err := c.GetRawData()
 	if err != nil {
 		problemDetail := models.ProblemDetails{
@@ -873,21 +855,7 @@ func (s *Server) HandleAmfContextNon3gpp(c *gin.Context) {
 		}
 		logger.DataRepoLog.Errorf("Get Request Body error: %+v", err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetail.Cause)
-		c.JSON(http.StatusInternalServerError, problemDetail)
-		return
-	}
-
-	err = openapi.Deserialize(&patchItemArray, requestBody, "application/json")
-	if err != nil {
-		problemDetail := "[Request Body] " + err.Error()
-		rsp := models.ProblemDetails{
-			Title:  "Malformed request syntax",
-			Status: http.StatusBadRequest,
-			Detail: problemDetail,
-		}
-		logger.DataRepoLog.Errorln(problemDetail)
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, http.StatusText(int(rsp.Status)))
-		c.JSON(http.StatusBadRequest, rsp)
+		util.GinProblemJson(c, &problemDetail)
 		return
 	}
 
@@ -900,7 +868,7 @@ func (s *Server) HandleAmfContextNon3gpp(c *gin.Context) {
 	}
 	filter := bson.M{"ueId": ueId}
 	s.Processor().AmfContextNon3gppProcedure(
-		c, ueId, "subscriptionData.contextData.amfNon3gppAccess", patchItemArray, filter)
+		c, ueId, "subscriptionData.contextData.amfNon3gppAccess", requestBody, filter)
 }
 
 // HTTPCreateAmfContextNon3gpp - To store the AMF context data of a UE using non-3gpp access in the UDR
@@ -1035,8 +1003,6 @@ func (s *Server) HandleQueryAuthenticationStatus(c *gin.Context) {
 
 // HTTPModifyAuthentication - modify the authentication subscription data of a UE
 func (s *Server) HandleModifyAuthentication(c *gin.Context) {
-	var patchItemArray []models.PatchItem
-
 	requestBody, err := c.GetRawData()
 	if err != nil {
 		problemDetail := models.ProblemDetails{
@@ -1047,21 +1013,7 @@ func (s *Server) HandleModifyAuthentication(c *gin.Context) {
 		}
 		logger.DataRepoLog.Errorf("Get Request Body error: %+v", err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetail.Cause)
-		c.JSON(http.StatusInternalServerError, problemDetail)
-		return
-	}
-
-	err = openapi.Deserialize(&patchItemArray, requestBody, "application/json")
-	if err != nil {
-		problemDetail := "[Request Body] " + err.Error()
-		rsp := models.ProblemDetails{
-			Title:  "Malformed request syntax",
-			Status: http.StatusBadRequest,
-			Detail: problemDetail,
-		}
-		logger.DataRepoLog.Errorln(problemDetail)
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, http.StatusText(int(rsp.Status)))
-		c.JSON(http.StatusBadRequest, rsp)
+		util.GinProblemJson(c, &problemDetail)
 		return
 	}
 
@@ -1074,7 +1026,7 @@ func (s *Server) HandleModifyAuthentication(c *gin.Context) {
 		return
 	}
 
-	s.Processor().ModifyAuthenticationProcedure(c, collName, ueId, patchItemArray)
+	s.Processor().ModifyAuthenticationProcedure(c, collName, ueId, requestBody)
 }
 
 // HTTPQueryAuthSubsData - Retrieves the authentication subscription data of a UE
@@ -2346,8 +2298,6 @@ func (s *Server) HandleQueryEEData(c *gin.Context) {
 
 // HTTPAmfContext3gpp - To modify operator specific data of a UE
 func (s *Server) HandlePatchOperSpecData(c *gin.Context) {
-	var patchItemArray []models.PatchItem
-
 	requestBody, err := c.GetRawData()
 	if err != nil {
 		problemDetail := models.ProblemDetails{
@@ -2358,21 +2308,7 @@ func (s *Server) HandlePatchOperSpecData(c *gin.Context) {
 		}
 		logger.DataRepoLog.Errorf("Get Request Body error: %+v", err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetail.Cause)
-		c.JSON(http.StatusInternalServerError, problemDetail)
-		return
-	}
-
-	err = openapi.Deserialize(&patchItemArray, requestBody, "application/json")
-	if err != nil {
-		problemDetail := "[Request Body] " + err.Error()
-		rsp := models.ProblemDetails{
-			Title:  "Malformed request syntax",
-			Status: http.StatusBadRequest,
-			Detail: problemDetail,
-		}
-		logger.DataRepoLog.Errorln(problemDetail)
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, http.StatusText(int(rsp.Status)))
-		c.JSON(http.StatusBadRequest, rsp)
+		util.GinProblemJson(c, &problemDetail)
 		return
 	}
 
@@ -2385,7 +2321,7 @@ func (s *Server) HandlePatchOperSpecData(c *gin.Context) {
 		return
 	}
 
-	s.Processor().PatchOperSpecDataProcedure(c, collName, ueId, patchItemArray)
+	s.Processor().PatchOperSpecDataProcedure(c, collName, ueId, requestBody)
 }
 
 // HTTPQueryOperSpecData - Retrieves the operator specific data of a UE
@@ -2418,8 +2354,6 @@ func (s *Server) HandleGetppData(c *gin.Context) {
 
 // HTTPModifyPpData - modify the provisioned parameter data
 func (s *Server) HandleModifyPpData(c *gin.Context) {
-	var patchItemArray []models.PatchItem
-
 	requestBody, err := c.GetRawData()
 	if err != nil {
 		problemDetail := models.ProblemDetails{
@@ -2430,21 +2364,7 @@ func (s *Server) HandleModifyPpData(c *gin.Context) {
 		}
 		logger.DataRepoLog.Errorf("Get Request Body error: %+v", err)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetail.Cause)
-		c.JSON(http.StatusInternalServerError, problemDetail)
-		return
-	}
-
-	err = openapi.Deserialize(&patchItemArray, requestBody, "application/json")
-	if err != nil {
-		problemDetail := "[Request Body] " + err.Error()
-		rsp := models.ProblemDetails{
-			Title:  "Malformed request syntax",
-			Status: http.StatusBadRequest,
-			Detail: problemDetail,
-		}
-		logger.DataRepoLog.Errorln(problemDetail)
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, http.StatusText(int(rsp.Status)))
-		c.JSON(http.StatusBadRequest, rsp)
+		util.GinProblemJson(c, &problemDetail)
 		return
 	}
 	collName := "subscriptionData.ppData"
@@ -2454,7 +2374,7 @@ func (s *Server) HandleModifyPpData(c *gin.Context) {
 		return
 	}
 
-	s.Processor().ModifyPpDataProcedure(c, collName, ueId, patchItemArray)
+	s.Processor().ModifyPpDataProcedure(c, collName, ueId, requestBody)
 }
 
 // HTTPGetIdentityData - Retrieve identity data by SUPI or GPSI

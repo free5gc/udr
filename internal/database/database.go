@@ -18,8 +18,8 @@ const (
 )
 
 type DbConnector interface {
-	PatchDataToDBAndNotify(collName string, ueId string, patchItem []models.PatchItem, filter bson.M) (
-		map[string]interface{}, map[string]interface{}, error)
+	PatchDataToDBAndNotify(collName string, ueId string, patchJSON []byte, filter bson.M) (
+		map[string]interface{}, map[string]interface{}, *models.ProblemDetails)
 	GetDataFromDB(collName string, filter bson.M) (map[string]interface{}, *models.ProblemDetails)
 	GetDataFromDBWithArg(collName string, filter bson.M, strength int) (map[string]interface{}, *models.ProblemDetails)
 	DeleteDataFromDB(collName string, filter bson.M)
