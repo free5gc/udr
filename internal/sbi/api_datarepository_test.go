@@ -226,6 +226,7 @@ func TestUDR_PatchNotificationResourceURI(t *testing.T) {
 	// RFC 6902 4.1-4.6 and TS 29.571 5.2.4.8-9: applying the
 	// received changes must reproduce the actual, fully persisted document.
 	t.Run("operations and failures", func(t *testing.T) {
+		udrSelf.UriScheme = models.UriScheme_HTTP
 		const ueId = "imsi-208930000001449"
 		const collection = "subscriptionData.operatorSpecificData"
 		const path = "/nudr-dr/v2/subscription-data/" + ueId + "/operator-specific-data"
@@ -345,7 +346,18 @@ func TestUDR_PatchNotificationResourceURI(t *testing.T) {
 		// A successful test changes no resource representation (RFC 6902 4.6).
 		rsp = patch(`[{"op":"test","path":"/flag/value","value":false}]`)
 		require.Equal(t, http.StatusNoContent, rsp.Code, rsp.Body.String())
-		for _, invalid := range []string{"[", `[]`, `[{"op":"invalid","path":"/flag"}]`} {
+		rsp = patch(`[{"op":"test","path":"","value":` + expected + `},
+			{"op":"test","path":"/nothing/value","value":null}]`)
+		require.Equal(t, http.StatusNoContent, rsp.Code, rsp.Body.String())
+		rsp = patch(`[
+			{"op":"remove","path":"/nothing"},
+			{"op":"test","path":"/nothing","value":null}
+		]`)
+		require.Equal(t, http.StatusUnprocessableEntity, rsp.Code, rsp.Body.String())
+		require.Contains(t, rsp.Body.String(), `"cause":"UNPROCESSABLE_REQUEST"`)
+		for _, invalid := range []string{
+			`[{"op":"test","path":"/nothing/value"}]`, "[", `[]`, `[{"op":"invalid","path":"/flag"}]`,
+		} {
 			rsp = patch(invalid)
 			require.Equal(t, http.StatusBadRequest, rsp.Code, rsp.Body.String())
 			require.Equal(t, "application/problem+json", rsp.Header().Get("Content-Type"))

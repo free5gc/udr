@@ -14,6 +14,7 @@ import (
 
 	"github.com/free5gc/openapi/models"
 	udr_context "github.com/free5gc/udr/internal/context"
+	"github.com/free5gc/udr/internal/util"
 )
 
 // TS 29.505 5.4.2.5-6: resource scope and expiry determine recipients;
@@ -443,9 +444,9 @@ func TestFilterPolicyDataNotificationInvalidFragmentScope(t *testing.T) {
 func TestPolicyDataJSONPreservesNumbers(t *testing.T) {
 	data, err := policyDataJSON(map[string]interface{}{"volume": uint64(9007199254740993)})
 	require.NoError(t, err)
-	tokens, err := policyItemTokens("/volume")
+	tokens, err := util.JSONPointerTokens("/volume")
 	require.NoError(t, err)
-	value, found := policyItemValue(data, tokens)
+	value, found := util.JSONPointerValue(data, tokens)
 	require.True(t, found)
 	assert.Equal(t, json.Number("9007199254740993"), value)
 }

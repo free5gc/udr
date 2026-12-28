@@ -32,7 +32,16 @@ func (m MongoDbConnector) PatchDataToDBAndNotify(
 	collName string, ueId string, patchJSON []byte, filter bson.M,
 ) (map[string]interface{}, map[string]interface{}, *models.ProblemDetails) {
 	patch, err := jsonpatch.DecodePatch(patchJSON)
-	if err != nil || len(patch) == 0 {
+	valid := err == nil && len(patch) > 0
+	testOnly := true
+	for _, op := range patch {
+		if op.Kind() != "test" {
+			testOnly = false
+		} else if _, present := op["value"]; !present {
+			valid = false
+		}
+	}
+	if !valid {
 		return nil, nil, &models.ProblemDetails{
 			Status: http.StatusBadRequest, Cause: "INVALID_MSG_FORMAT", Detail: "Invalid JSON Patch document",
 		}
@@ -45,17 +54,22 @@ func (m MongoDbConnector) PatchDataToDBAndNotify(
 	if origValue == nil {
 		return nil, nil, util.ProblemDetailsNotFound("DATA_NOT_FOUND")
 	}
+	// The MongoDB lookup key is not part of the JSON Patch target.
+	delete(origValue, "ueId")
 	original, err := json.Marshal(origValue)
 	if err != nil {
 		return nil, nil, util.ProblemDetailsSystemFailure("Cannot encode the resource to be modified")
 	}
 	options := jsonpatch.NewApplyOptions()
 	options.SupportNegativeIndices = false
-	modified, err := patch.ApplyWithOptions(original, options)
+	modified, err := applySubscriptionPatch(original, patch, options)
 	if err != nil {
 		return nil, nil, &models.ProblemDetails{
 			Status: http.StatusUnprocessableEntity, Cause: "UNPROCESSABLE_REQUEST", Detail: "Cannot apply the JSON Patch",
 		}
+	}
+	if testOnly {
+		return origValue, origValue, nil
 	}
 	var newValue map[string]interface{}
 	decoder := json.NewDecoder(bytes.NewReader(modified))
@@ -79,6 +93,43 @@ func (m MongoDbConnector) PatchDataToDBAndNotify(
 		return nil, nil, util.ProblemDetailsNotFound("DATA_NOT_FOUND")
 	}
 	return origValue, newValue, nil
+}
+
+// json-patch v5.9.0 treats a missing member as null during test.
+// Resolve explicit null tests against the result of all preceding operations.
+func applySubscriptionPatch(doc []byte, patch jsonpatch.Patch, options *jsonpatch.ApplyOptions) ([]byte, error) {
+	start := 0
+	for i, op := range patch {
+		if op.Kind() != "test" || op["value"] != nil {
+			continue
+		}
+		path, err := op.Path()
+		if err != nil {
+			return nil, err
+		}
+		tokens, err := util.JSONPointerTokens(path)
+		if err != nil {
+			return nil, err
+		}
+		if start < i {
+			doc, err = patch[start:i].ApplyWithOptions(doc, options)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var current interface{}
+		if err = json.Unmarshal(doc, &current); err != nil {
+			return nil, err
+		}
+		if value, exists := util.JSONPointerValue(current, tokens); !exists || value != nil {
+			return nil, jsonpatch.ErrTestFailed
+		}
+		start = i + 1
+	}
+	if start == len(patch) {
+		return doc, nil
+	}
+	return patch[start:].ApplyWithOptions(doc, options)
 }
 
 func (m MongoDbConnector) GetDataFromDB(

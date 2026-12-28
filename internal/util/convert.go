@@ -73,3 +73,47 @@ func EscapeDnn(dnn string) string {
 func UnescapeDnn(dnnKey string) string {
 	return strings.ReplaceAll(dnnKey, "_", ".")
 }
+
+func JSONPointerTokens(item string) ([]string, error) {
+	if item == "" {
+		return nil, nil // RFC 6901: the empty pointer selects the entire resource.
+	}
+	if !strings.HasPrefix(item, "/") {
+		return nil, fmt.Errorf("invalid JSON pointer %q", item)
+	}
+	tokens := strings.Split(item[1:], "/")
+	for i, token := range tokens {
+		for j := 0; j < len(token); j++ {
+			if token[j] == '~' {
+				if j+1 == len(token) || token[j+1] != '0' && token[j+1] != '1' {
+					return nil, fmt.Errorf("invalid JSON pointer %q", item)
+				}
+				j++
+			}
+		}
+		tokens[i] = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
+	}
+	return tokens, nil
+}
+
+func JSONPointerValue(value interface{}, tokens []string) (interface{}, bool) {
+	for _, token := range tokens {
+		switch data := value.(type) {
+		case map[string]interface{}:
+			var exists bool
+			value, exists = data[token]
+			if !exists {
+				return nil, false
+			}
+		case []interface{}:
+			index, err := strconv.Atoi(token)
+			if err != nil || index < 0 || index >= len(data) || strconv.Itoa(index) != token {
+				return nil, false
+			}
+			value = data[index]
+		default:
+			return nil, false
+		}
+	}
+	return value, true
+}
