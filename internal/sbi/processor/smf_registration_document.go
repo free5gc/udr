@@ -41,7 +41,7 @@ func (p *Processor) CreateSmfContextNon3gppProcedure(c *gin.Context, SmfRegistra
 	}
 
 	if existed {
-		c.JSON(http.StatusOK, putData)
+		c.Status(http.StatusNoContent)
 		return
 	}
 	c.JSON(http.StatusCreated, putData)
