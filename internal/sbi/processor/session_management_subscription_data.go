@@ -60,15 +60,16 @@ func (p *Processor) QuerySmDataProcedure(c *gin.Context, collName string, ueId s
 			logger.DataRepoLog.Debug("SmData Unmarshal error")
 			continue
 		}
-		resp.IndividualSmSubsData = append(resp.IndividualSmSubsData, tmpSmData)
-
 		dnnConfigurations := tmpSmData.DnnConfigurations
-		tmpDnnConfigurations := make(map[string]models.Udm_SDM_DnnConfiguration)
-		for escapedDnn, dnnConf := range dnnConfigurations {
-			dnn := util.UnescapeDnn(escapedDnn)
-			tmpDnnConfigurations[dnn] = dnnConf
+		if len(dnnConfigurations) > 0 {
+			tmpDnnConfigurations := make(map[string]models.Udm_SDM_DnnConfiguration, len(dnnConfigurations))
+			for escapedDnn, dnnConf := range dnnConfigurations {
+				dnn := util.UnescapeDnn(escapedDnn)
+				tmpDnnConfigurations[dnn] = dnnConf
+			}
+			tmpSmData.DnnConfigurations = tmpDnnConfigurations
 		}
-		smData["DnnConfigurations"] = tmpDnnConfigurations
+		resp.IndividualSmSubsData = append(resp.IndividualSmSubsData, tmpSmData)
 	}
 	c.JSON(http.StatusOK, resp)
 }

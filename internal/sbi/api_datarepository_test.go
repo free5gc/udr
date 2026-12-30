@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/pkg/factory"
+	"github.com/free5gc/util/mongoapi"
 )
 
 // A request that matches the '/application-data/influenceData/:influenceId/:subscriptionId'
@@ -41,4 +43,47 @@ func TestUDR_InfluenceDataUnmatchedSubResource_ResourceUriStructureNotFound(t *t
 			require.Contains(t, problemDetail.Detail, reqUri)
 		})
 	}
+}
+
+func TestUDR_QuerySmDataReturnsDottedDnn(t *testing.T) {
+	const (
+		collection = "subscriptionData.provisionedData.smData"
+		ueID       = "imsi-001010000001553"
+		plmnID     = "00101"
+		dnn        = "ims.example.com"
+		escapedDnn = "ims_example_com"
+	)
+	require.NoError(t, mongoapi.SetMongoDB("test5gc", "mongodb://localhost:27017"))
+	filter := bson.M{"ueId": ueID, "servingPlmnId": plmnID}
+	_, err := mongoapi.RestfulAPIPost(collection, filter, bson.M{
+		"ueId":          ueID,
+		"servingPlmnId": plmnID,
+		"singleNssai":   bson.M{"sst": 1},
+		"dnnConfigurations": bson.M{
+			escapedDnn: bson.M{
+				"pduSessionTypes": bson.M{"defaultSessionType": "IPV4"},
+				"sscModes":        bson.M{"defaultSscMode": "SSC_MODE_1"},
+			},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, mongoapi.RestfulAPIDeleteOne(collection, filter))
+	})
+
+	rsp := getUri(t, factory.UdrDrResUriPrefix,
+		"/subscription-data/"+ueID+"/"+plmnID+"/provisioned-data/sm-data?dnn="+dnn)
+	require.Equal(t, http.StatusOK, rsp.Code)
+	require.Equal(t, "application/json; charset=utf-8", rsp.Header().Get("Content-Type"))
+
+	var smData models.Udm_SDM_SmSubsData
+	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &smData))
+	require.Len(t, smData.IndividualSmSubsData, 1)
+	configs := smData.IndividualSmSubsData[0].DnnConfigurations
+	require.Equal(t, map[string]models.Udm_SDM_DnnConfiguration{
+		dnn: {
+			PduSessionTypes: &models.Udm_SDM_PduSessionTypes{DefaultSessionType: "IPV4"},
+			SscModes:        &models.Udm_SDM_SscModes{DefaultSscMode: "SSC_MODE_1"},
+		},
+	}, configs)
 }
