@@ -806,6 +806,7 @@ func TestCheckInfluenceDataSubscription(t *testing.T) {
 		{"group-only", groupData, &models.Udr_DR_TrafficInfluSub{InternalGroupIds: []string{group}}, true},
 		{"UE matches combined subscription", ue, combined, true},
 		{"group matches combined subscription", groupData, combined, true},
+		{"missing SUPI", &models.Udr_DR_TrafficInfluData{Dnn: "internet"}, supiOnly, false},
 		{"different SUPI", ue, &models.Udr_DR_TrafficInfluSub{Supis: []string{other}}, false},
 		{"different group", groupData, &models.Udr_DR_TrafficInfluSub{InternalGroupIds: []string{"other"}}, false},
 		{"group does not match SUPI", groupData, supiOnly, false},
@@ -816,6 +817,7 @@ func TestCheckInfluenceDataSubscription(t *testing.T) {
 		{"explicit AnyUE", anyUE, &models.Udr_DR_TrafficInfluSub{InternalGroupIds: []string{"AnyUE"}}, true},
 		{"AnyUE without opt-in", anyUE, dnnOnly, false},
 		{"AnyUE with SUPI only", anyUE, supiOnly, false},
+		{"AnyUE with different group", anyUE, &models.Udr_DR_TrafficInfluSub{InternalGroupIds: []string{group}}, false},
 		{"AnyUE with wrong DNN", anyUE, &models.Udr_DR_TrafficInfluSub{
 			InternalGroupIds: []string{"AnyUE"}, Dnns: []string{"ims"},
 		}, false},
@@ -860,7 +862,11 @@ func TestSendInfluenceDataUpdateNotificationSUPIOnly(t *testing.T) {
 	self := udr_context.GetSelf()
 	const id = "test-influence-supi-only"
 	record := &udr_context.InfluenceDataSubscriptionRecord{
-		Subscription: &models.Udr_DR_TrafficInfluSub{Supis: []string{supi}, NotificationUri: server.URL},
+		Subscription: &models.Udr_DR_TrafficInfluSub{
+			Supis:             []string{supi},
+			NotificationUri:   server.URL,
+			SupportedFeatures: "400", // TS 29.504 Table 6.1.8-1, feature 11: EnhancedInfluDataNotification.
+		},
 	}
 	_, loaded := self.InfluenceDataSubscriptions.LoadOrStore(id, record)
 	require.False(t, loaded)
