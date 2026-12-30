@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -772,4 +773,119 @@ func TestPolicyDataSubscriptionUpdateKeepsNegotiatedFeatures(t *testing.T) {
 	after, ok := self.GetPolicyDataSubscription(id)
 	require.True(t, ok)
 	assert.Equal(t, stored, after)
+}
+
+func TestCheckInfluenceDataSubscription(t *testing.T) {
+	const (
+		supi  = "imsi-001010000000001"
+		other = "imsi-001010000000002"
+		group = "001010000000001"
+	)
+	snssai := models.Snssai{Sst: 1, Sd: "010203"}
+	ue := &models.Udr_DR_TrafficInfluData{Dnn: "internet", Snssai: &snssai, Supi: supi}
+	groupData := &models.Udr_DR_TrafficInfluData{Dnn: "internet", Snssai: &snssai, InterGroupId: group}
+	anyUE := &models.Udr_DR_TrafficInfluData{Dnn: "internet", InterGroupId: "AnyUE"}
+	supiOnly := &models.Udr_DR_TrafficInfluSub{Supis: []string{supi}}
+	dnnOnly := &models.Udr_DR_TrafficInfluSub{Dnns: []string{"internet"}}
+	combined := &models.Udr_DR_TrafficInfluSub{
+		Dnns:             []string{"ims", "internet"},
+		Snssais:          []models.Snssai{snssai},
+		Supis:            []string{other, supi},
+		InternalGroupIds: []string{group},
+	}
+	expired := time.Unix(1, 0)
+	tests := []struct {
+		name string
+		data *models.Udr_DR_TrafficInfluData
+		sub  *models.Udr_DR_TrafficInfluSub
+		want bool
+	}{
+		{"SUPI-only", ue, supiOnly, true},
+		{"DNN-only", ue, dnnOnly, true},
+		{"S-NSSAI-only", ue, &models.Udr_DR_TrafficInfluSub{Snssais: []models.Snssai{snssai}}, true},
+		{"group-only", groupData, &models.Udr_DR_TrafficInfluSub{InternalGroupIds: []string{group}}, true},
+		{"UE matches combined subscription", ue, combined, true},
+		{"group matches combined subscription", groupData, combined, true},
+		{"missing SUPI", &models.Udr_DR_TrafficInfluData{Dnn: "internet"}, supiOnly, false},
+		{"different SUPI", ue, &models.Udr_DR_TrafficInfluSub{Supis: []string{other}}, false},
+		{"different group", groupData, &models.Udr_DR_TrafficInfluSub{InternalGroupIds: []string{"other"}}, false},
+		{"group does not match SUPI", groupData, supiOnly, false},
+		{"different DNN", ue, &models.Udr_DR_TrafficInfluSub{Dnns: []string{"ims"}, Supis: []string{supi}}, false},
+		{"different SD", ue, &models.Udr_DR_TrafficInfluSub{Snssais: []models.Snssai{{Sst: 1, Sd: "112233"}}}, false},
+		{"missing DNN", &models.Udr_DR_TrafficInfluData{Supi: supi, Snssai: &snssai}, combined, false},
+		{"missing S-NSSAI", &models.Udr_DR_TrafficInfluData{Supi: supi, Dnn: "internet"}, combined, false},
+		{"explicit AnyUE", anyUE, &models.Udr_DR_TrafficInfluSub{InternalGroupIds: []string{"AnyUE"}}, true},
+		{"AnyUE without opt-in", anyUE, dnnOnly, false},
+		{"AnyUE with SUPI only", anyUE, supiOnly, false},
+		{"AnyUE with different group", anyUE, &models.Udr_DR_TrafficInfluSub{InternalGroupIds: []string{group}}, false},
+		{"AnyUE with wrong DNN", anyUE, &models.Udr_DR_TrafficInfluSub{
+			InternalGroupIds: []string{"AnyUE"}, Dnns: []string{"ims"},
+		}, false},
+		{"expired", ue, &models.Udr_DR_TrafficInfluSub{Supis: []string{supi}, Expiry: &expired}, false},
+		{"no filters", ue, &models.Udr_DR_TrafficInfluSub{}, false},
+		{"nil data", nil, supiOnly, false},
+		{"nil subscription", ue, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, checkInfluenceDataSubscription(tt.data, tt.sub))
+		})
+	}
+}
+
+func TestSendInfluenceDataUpdateNotificationSUPIOnly(t *testing.T) {
+	const (
+		resource = "http://udr.example/nudr-dr/v2/application-data/influenceData/1"
+		supi     = "imsi-001010000000001"
+	)
+	var mu sync.Mutex
+	var received []models.Udr_DR_TrafficInfluDataNotif
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body []models.Udr_DR_TrafficInfluDataNotif
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode callback: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Len(t, body, 1)
+		mu.Lock()
+		received = append(received, body...)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	defer server.Close()
+
+	self := udr_context.GetSelf()
+	const id = "test-influence-supi-only"
+	record := &udr_context.InfluenceDataSubscriptionRecord{
+		Subscription: &models.Udr_DR_TrafficInfluSub{
+			Supis:             []string{supi},
+			NotificationUri:   server.URL,
+			SupportedFeatures: "400", // TS 29.504 Table 6.1.8-1, feature 11: EnhancedInfluDataNotification.
+		},
+	}
+	_, loaded := self.InfluenceDataSubscriptions.LoadOrStore(id, record)
+	require.False(t, loaded)
+	defer self.InfluenceDataSubscriptions.Delete(id)
+
+	data := &models.Udr_DR_TrafficInfluData{AfAppId: "app", Dnn: "internet", Supi: supi}
+	other := &models.Udr_DR_TrafficInfluData{AfAppId: "app", Dnn: "internet", Supi: "imsi-001010000000002"}
+	SendInfluenceDataUpdateNotification(resource, nil, other)
+	SendInfluenceDataUpdateNotification(resource, other, data)
+	SendInfluenceDataUpdateNotification(resource, data, other)
+	SendInfluenceDataUpdateNotification(resource, data, nil)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, received, 3)
+	assert.Equal(t, data, received[0].TrafficInfluData)
+	assert.Nil(t, received[1].TrafficInfluData)
+	assert.Nil(t, received[2].TrafficInfluData)
+	for _, notification := range received {
+		assert.Equal(t, resource, notification.ResUri)
+	}
 }
