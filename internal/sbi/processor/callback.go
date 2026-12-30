@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +17,6 @@ import (
 	DataRepository "github.com/free5gc/openapi/udr/DR"
 	udr_context "github.com/free5gc/udr/internal/context"
 	"github.com/free5gc/udr/internal/logger"
-	"github.com/free5gc/udr/internal/util"
 )
 
 var CurrentResourceUri string
@@ -557,16 +557,30 @@ func checkInfluenceDataSubscription(data *models.Udr_DR_TrafficInfluData, sub *m
 	if data == nil || sub == nil {
 		return false
 	}
-	if data.Dnn != "" && !util.Contain(data.Dnn, sub.Dnns) {
+	if sub.Expiry != nil && !time.Now().Before(*sub.Expiry) {
 		return false
-	} else if data.Snssai != nil && !util.Contain(*data.Snssai, sub.Snssais) {
-		return false
-	} else if data.InterGroupId != "AnyUE" {
-		if data.InterGroupId != "" && !util.Contain(data.InterGroupId, sub.InternalGroupIds) {
-			return false
-		} else if data.Supi != "" && !util.Contain(data.Supi, sub.Supis) {
-			return false
-		}
 	}
-	return true
+
+	// TS 29.519 Table 6.4.2.4-1: only supplied filters constrain the subscription.
+	if len(sub.Dnns) > 0 && (data.Dnn == "" || !slices.Contains(sub.Dnns, data.Dnn)) {
+		return false
+	}
+	if len(sub.Snssais) > 0 && (data.Snssai == nil || !slices.Contains(sub.Snssais, *data.Snssai)) {
+		return false
+	}
+
+	// AnyUE requires an explicit entry in internalGroupIds (Note 2).
+	if data.InterGroupId == "AnyUE" {
+		return slices.Contains(sub.InternalGroupIds, "AnyUE")
+	}
+	if len(sub.Supis) == 0 && len(sub.InternalGroupIds) == 0 {
+		// At least one filter is required (Note 1).
+		return len(sub.Dnns) > 0 || len(sub.Snssais) > 0
+	}
+
+	// TrafficInfluData targets either a UE or a group (Table 6.4.2.2-1, Note 2).
+	if data.InterGroupId != "" {
+		return slices.Contains(sub.InternalGroupIds, data.InterGroupId)
+	}
+	return data.Supi != "" && slices.Contains(sub.Supis, data.Supi)
 }
