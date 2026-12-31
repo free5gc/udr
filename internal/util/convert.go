@@ -6,9 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"go.mongodb.org/mongo-driver/bson"
-
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/udr/internal/db"
 	"github.com/free5gc/udr/internal/logger"
 )
 
@@ -36,12 +35,12 @@ func PrimitiveAToByte(data []interface{}) []byte {
 	return ret
 }
 
-func ToBsonM(data interface{}) bson.M {
+func ToDocument(data interface{}) db.Document {
 	tmp, err := json.Marshal(data)
 	if err != nil {
 		logger.UtilLog.Error(err)
 	}
-	putData := bson.M{}
+	putData := db.Document{}
 	err = json.Unmarshal(tmp, &putData)
 	if err != nil {
 		logger.UtilLog.Error(err)

@@ -45,6 +45,7 @@ func main() {
 	}
 	if err := app.Run(os.Args); err != nil {
 		logger.MainLog.Errorf("UDR Run error: %v\n", err)
+		os.Exit(1)
 	}
 }
 

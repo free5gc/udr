@@ -13,23 +13,16 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/util/metrics/sbi"
 )
 
-func (p *Processor) GetIdentityDataProcedure(c *gin.Context, collName string, ueId string) {
+func (p *Processor) GetIdentityDataProcedure(c *gin.Context, ueId string) {
 	logger.DataRepoLog.Debugf("Handle GetIdentityDataProcedure: %+v", ueId)
-	filter := bson.M{
-		"$or": []bson.M{
-			{"gpsi": ueId},
-			{"ueId": ueId},
-		},
-	}
 
-	data, pd := p.GetDataFromDB(collName, filter)
+	data, pd := dbResult(p.db.GetIdentityData(c.Request.Context(), ueId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("GetIdentityDataProcedure err: %+v", pd)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)

@@ -11,31 +11,31 @@ package processor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	udr_context "github.com/free5gc/udr/internal/context"
+	"github.com/free5gc/udr/internal/db"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
-	"github.com/free5gc/util/mongoapi"
 )
 
 func (p *Processor) ApplicationDataInfluenceDataInfluenceIdPutProcedure(
-	c *gin.Context, collName, influenceId string, request *models.Udr_DR_TrafficInfluData,
+	c *gin.Context, influenceId string, request *models.Udr_DR_TrafficInfluData,
 ) {
-	putData := util.ToBsonM(*request)
+	putData := util.ToDocument(*request)
 	putData["influenceId"] = influenceId
-	filter := bson.M{"influenceId": influenceId}
 
 	var original *models.Udr_DR_TrafficInfluData
 
-	if mapData, err := mongoapi.RestfulAPIGetOne(collName, filter); err != nil {
+	mapData, err := p.db.GetInfluenceData(c.Request.Context(), influenceId)
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		logger.DataRepoLog.Error(err.Error())
 		problemDetails := &models.ProblemDetails{
 			Status: http.StatusInternalServerError,
@@ -47,7 +47,8 @@ func (p *Processor) ApplicationDataInfluenceDataInfluenceIdPutProcedure(
 	} else {
 		if len(mapData) != 0 {
 			original = new(models.Udr_DR_TrafficInfluData)
-			byteData, err := json.Marshal(mapData)
+			var byteData []byte
+			byteData, err = json.Marshal(mapData)
 			if err != nil {
 				logger.DataRepoLog.Error(err.Error())
 				problemDetails := &models.ProblemDetails{
@@ -72,7 +73,7 @@ func (p *Processor) ApplicationDataInfluenceDataInfluenceIdPutProcedure(
 		}
 	}
 
-	isExisted, err := mongoapi.RestfulAPIPutOne(collName, filter, putData)
+	isExisted, err := p.db.PutInfluenceData(c.Request.Context(), influenceId, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("ApplicationDataInfluenceDataInfluenceIdPutProcedure err: %+v", err)
 		problemDetails := &models.ProblemDetails{

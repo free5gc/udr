@@ -10,6 +10,7 @@
 package processor
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,27 +20,23 @@ import (
 
 	jsonpatch "github.com/evanphx/json-patch"
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	udr_context "github.com/free5gc/udr/internal/context"
-	db "github.com/free5gc/udr/internal/database"
+	"github.com/free5gc/udr/internal/db"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
-	"github.com/free5gc/util/mongoapi"
 )
 
 func (p *Processor) DeleteApplicationDataIndividualPfdFromDBProcedure(c *gin.Context, appID string) {
-	filter := bson.M{"applicationId": appID}
-	p.DeleteDataFromDB(db.APPDATA_PFD_DB_COLLECTION_NAME, filter)
+	logDeleteError(p.db.DeletePfd(c.Request.Context(), appID))
 	c.Status(http.StatusNoContent)
 }
 
 func (p *Processor) GetApplicationDataIndividualPfdFromDBProcedure(c *gin.Context, appID string) {
-	filter := bson.M{"applicationId": appID}
-	data, pd := p.GetDataFromDB(db.APPDATA_PFD_DB_COLLECTION_NAME, filter)
+	data, pd := dbResult(p.db.GetPfd(c.Request.Context(), appID))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("getApplicationDataIndividualPfdFromDB err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -52,15 +49,15 @@ func (p *Processor) GetApplicationDataIndividualPfdFromDBProcedure(c *gin.Contex
 func (p *Processor) PutApplicationDataIndividualPfdToDBProcedure(
 	c *gin.Context, appID string, pfdDataForApp *models.Udr_DR_PfdDataForAppExt,
 ) {
-	filter := bson.M{"applicationId": appID}
-	data := util.ToBsonM(*pfdDataForApp)
+	data := util.ToDocument(*pfdDataForApp)
+	data["applicationId"] = appID
 
-	existed, err := mongoapi.RestfulAPIPutOne(db.APPDATA_PFD_DB_COLLECTION_NAME, filter, data)
+	existed, err := p.db.PutPfd(c.Request.Context(), appID, data)
 	if err != nil {
 		logger.DataRepoLog.Errorf("putApplicationDataIndividualPfdToDB err: %+v", err)
-		statusCode := http.StatusInternalServerError
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, http.StatusText(statusCode))
-		c.JSON(statusCode, nil)
+		pd := util.ProblemDetailsSystemFailure("Failed to store PFD data")
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		util.GinProblemJson(c, pd)
 		return
 	}
 
@@ -68,16 +65,16 @@ func (p *Processor) PutApplicationDataIndividualPfdToDBProcedure(
 		c.JSON(http.StatusOK, data)
 		return
 	}
+	c.Header("Location", udr_context.GetSelf().GetIPv4GroupUri(udr_context.NUDR_DR)+
+		"/application-data/pfds/"+url.PathEscape(appID))
 	c.JSON(http.StatusCreated, data)
 }
 
 func (p *Processor) GetApplicationDataPfdsFromDBProcedure(c *gin.Context, pfdsAppIDs []string) {
-	filter := bson.M{}
-
 	var matchedPfds []map[string]interface{}
 	if len(pfdsAppIDs) == 0 {
 		var err error
-		matchedPfds, err = mongoapi.RestfulAPIGetMany(db.APPDATA_PFD_DB_COLLECTION_NAME, filter)
+		matchedPfds, err = p.db.ListPfds(c.Request.Context())
 		if err != nil {
 			logger.DataRepoLog.Errorf("getApplicationDataPfdsFromDB err: %+v", err)
 			problemDetails := util.ProblemDetailsSystemFailure("Failed to query PFD application data")
@@ -87,8 +84,7 @@ func (p *Processor) GetApplicationDataPfdsFromDBProcedure(c *gin.Context, pfdsAp
 		}
 	} else {
 		for _, v := range pfdsAppIDs {
-			filter := bson.M{"applicationId": v}
-			data, pd := p.GetDataFromDB(db.APPDATA_PFD_DB_COLLECTION_NAME, filter)
+			data, pd := dbResult(p.db.GetPfd(c.Request.Context(), v))
 			if pd == nil {
 				matchedPfds = append(matchedPfds, data)
 			}
@@ -97,12 +93,12 @@ func (p *Processor) GetApplicationDataPfdsFromDBProcedure(c *gin.Context, pfdsAp
 	c.JSON(http.StatusOK, matchedPfds)
 }
 
-// getPolicyDataForNotification decodes the stored representation before comparing
+// decodePolicyDataForNotification decodes the stored representation before comparing
 // fragments. A missing document is allowed only when reading before an upsert.
-func (p *Processor) getPolicyDataForNotification(
-	collName string, filter bson.M, value interface{}, allowMissing bool,
+func decodePolicyDataForNotification(
+	document db.Document, err error, value interface{}, allowMissing bool,
 ) *models.ProblemDetails {
-	data, pd := p.GetDataFromDB(collName, filter)
+	data, pd := dbResult(document, err)
 	if pd != nil {
 		if allowMissing && pd.Status == http.StatusNotFound {
 			return nil
@@ -116,18 +112,16 @@ func (p *Processor) getPolicyDataForNotification(
 }
 
 func (p *Processor) PolicyDataBdtDataBdtReferenceIdDeleteProcedure(
-	c *gin.Context, collName string, bdtReferenceId string,
+	c *gin.Context, bdtReferenceId string,
 ) {
-	filter := bson.M{"bdtReferenceId": bdtReferenceId}
-	p.DeleteDataFromDB(collName, filter)
+	logDeleteError(p.db.DeleteBdtData(c.Request.Context(), bdtReferenceId))
 	c.Status(http.StatusNoContent)
 }
 
 func (p *Processor) PolicyDataBdtDataBdtReferenceIdGetProcedure(
-	c *gin.Context, collName string, bdtReferenceId string,
+	c *gin.Context, bdtReferenceId string,
 ) {
-	filter := bson.M{"bdtReferenceId": bdtReferenceId}
-	data, pd := p.GetDataFromDB(collName, filter)
+	data, pd := dbResult(p.db.GetBdtData(c.Request.Context(), bdtReferenceId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("PolicyDataBdtDataBdtReferenceIdGetProcedure err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -138,20 +132,20 @@ func (p *Processor) PolicyDataBdtDataBdtReferenceIdGetProcedure(
 }
 
 func (p *Processor) PolicyDataBdtDataBdtReferenceIdPutProcedure(
-	c *gin.Context, collName string, bdtReferenceId string, bdtData models.Udr_DR_BdtData,
+	c *gin.Context, bdtReferenceId string, bdtData models.Udr_DR_BdtData,
 ) {
-	putData := util.ToBsonM(bdtData)
+	putData := util.ToDocument(bdtData)
 	putData["bdtReferenceId"] = bdtReferenceId
-	filter := bson.M{"bdtReferenceId": bdtReferenceId}
 
 	var original models.Udr_DR_BdtData
-	if pd := p.getPolicyDataForNotification(collName, filter, &original, true); pd != nil {
+	before, err := p.db.GetBdtData(c.Request.Context(), bdtReferenceId)
+	if pd := decodePolicyDataForNotification(before, err, &original, true); pd != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
 	}
 
-	existed, err := mongoapi.RestfulAPIPutOne(collName, filter, putData)
+	existed, err := p.db.PutBdtData(c.Request.Context(), bdtReferenceId, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("putApplicationDataIndividualPfdToDB err: %+v", err)
 		pd := util.ProblemDetailsUpspecified(err.Error())
@@ -161,10 +155,11 @@ func (p *Processor) PolicyDataBdtDataBdtReferenceIdPutProcedure(
 	}
 
 	if existed {
-		// RestfulAPIPutOne uses $set, so omitted fields can remain in the DB.
+		// Put retains omitted fields in the DB.
 		// Compare the stored result rather than treating them as removals.
 		var modified models.Udr_DR_BdtData
-		if pd := p.getPolicyDataForNotification(collName, filter, &modified, false); pd != nil {
+		after, err := p.db.GetBdtData(c.Request.Context(), bdtReferenceId)
+		if pd := decodePolicyDataForNotification(after, err, &modified, false); pd != nil {
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 			c.JSON(int(pd.Status), pd)
 			return
@@ -174,9 +169,8 @@ func (p *Processor) PolicyDataBdtDataBdtReferenceIdPutProcedure(
 	c.JSON(http.StatusCreated, putData)
 }
 
-func (p *Processor) PolicyDataBdtDataGetProcedure(c *gin.Context, collName string) {
-	filter := bson.M{}
-	bdtDataArray, err := mongoapi.RestfulAPIGetMany(collName, filter)
+func (p *Processor) PolicyDataBdtDataGetProcedure(c *gin.Context) {
+	bdtDataArray, err := p.db.ListBdtData(c.Request.Context())
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataBdtDataGetProcedure err: %+v", err)
 		problemDetails := util.ProblemDetailsSystemFailure("Failed to query BDT policy data")
@@ -187,9 +181,8 @@ func (p *Processor) PolicyDataBdtDataGetProcedure(c *gin.Context, collName strin
 	c.JSON(http.StatusOK, bdtDataArray)
 }
 
-func (p *Processor) PolicyDataPlmnsPlmnIdUePolicySetGetProcedure(c *gin.Context, collName string, plmnId string) {
-	filter := bson.M{"plmnId": plmnId}
-	data, pd := p.GetDataFromDB(collName, filter)
+func (p *Processor) PolicyDataPlmnsPlmnIdUePolicySetGetProcedure(c *gin.Context, plmnId string) {
+	data, pd := dbResult(p.db.GetPlmnUePolicySet(c.Request.Context(), plmnId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("PolicyDataPlmnsPlmnIdUePolicySetGetProcedure err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -199,11 +192,10 @@ func (p *Processor) PolicyDataPlmnsPlmnIdUePolicySetGetProcedure(c *gin.Context,
 	c.JSON(http.StatusOK, data)
 }
 
-func (p *Processor) PolicyDataSponsorConnectivityDataSponsorIdGetProcedure(c *gin.Context, collName string,
+func (p *Processor) PolicyDataSponsorConnectivityDataSponsorIdGetProcedure(c *gin.Context,
 	sponsorId string,
 ) {
-	filter := bson.M{"sponsorId": sponsorId}
-	data, pd := p.GetDataFromDB(collName, filter)
+	data, pd := dbResult(p.db.GetSponsorConnectivityData(c.Request.Context(), sponsorId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("PolicyDataSponsorConnectivityDataSponsorIdGetProcedure err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -384,11 +376,10 @@ func (p *Processor) PolicyDataSubsToNotifySubsIdPutProcedure(c *gin.Context, sub
 	c.JSON(http.StatusOK, policyDataSubscription)
 }
 
-func (p *Processor) PolicyDataUesUeIdAmDataGetProcedure(c *gin.Context, collName string,
+func (p *Processor) PolicyDataUesUeIdAmDataGetProcedure(c *gin.Context,
 	ueId string,
 ) {
-	filter := bson.M{"ueId": ueId}
-	data, pd := p.GetDataFromDB(collName, filter)
+	data, pd := dbResult(p.db.GetUeAmPolicyData(c.Request.Context(), ueId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdAmDataGetProcedure err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -398,11 +389,10 @@ func (p *Processor) PolicyDataUesUeIdAmDataGetProcedure(c *gin.Context, collName
 	c.JSON(http.StatusOK, data)
 }
 
-func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataGetProcedure(c *gin.Context, collName string,
+func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataGetProcedure(c *gin.Context,
 	ueId string,
 ) {
-	filter := bson.M{"ueId": ueId}
-	data, pd := p.GetDataFromDB(collName, filter)
+	data, pd := dbResult(p.db.GetUeOperatorSpecificData(c.Request.Context(), ueId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataGetProcedure err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -416,22 +406,22 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataGetProcedure(c *gin.Con
 // Operator-specific data is stored under a wrapper that is not part of the
 // API resource. Read that map for JSON Patch and notification comparison.
 func (p *Processor) getOperatorSpecificDataForNotification(
-	collName string, filter bson.M, allowMissing bool,
+	ctx context.Context, ueId string, allowMissing bool,
 ) (map[string]models.Udr_DR_OperatorSpecificDataContainer, *models.ProblemDetails) {
 	var stored struct {
 		Data map[string]models.Udr_DR_OperatorSpecificDataContainer `json:"operatorSpecificDataContainerMap"`
 	}
-	if pd := p.getPolicyDataForNotification(collName, filter, &stored, allowMissing); pd != nil {
+	document, err := p.db.GetUeOperatorSpecificData(ctx, ueId)
+	if pd := decodePolicyDataForNotification(document, err, &stored, allowMissing); pd != nil {
 		return nil, pd
 	}
 	return stored.Data, nil
 }
 
-func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.Context, collName string, ueId string,
+func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.Context, ueId string,
 	patchItem []models.PatchItem,
 ) {
-	filter := bson.M{"ueId": ueId}
-	original, pd := p.getOperatorSpecificDataForNotification(collName, filter, false)
+	original, pd := p.getOperatorSpecificDataForNotification(c.Request.Context(), ueId, false)
 	if pd != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
@@ -482,15 +472,15 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.C
 		c.JSON(int(pd.Status), pd)
 		return
 	}
-	if _, err := mongoapi.RestfulAPIPutOne(collName, filter,
-		map[string]interface{}{"ueId": ueId, "operatorSpecificDataContainerMap": patched}); err != nil {
+	if err := p.db.PutUeOperatorSpecificData(c.Request.Context(), ueId,
+		db.Document{"ueId": ueId, "operatorSpecificDataContainerMap": patched}); err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPatchProcedure err: %+v", err)
 		pd = util.ProblemDetailsSystemFailure("Failed to update operator-specific data")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
 	}
-	modified, pd := p.getOperatorSpecificDataForNotification(collName, filter, false)
+	modified, pd := p.getOperatorSpecificDataForNotification(c.Request.Context(), ueId, false)
 	if pd != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
@@ -500,22 +490,20 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPatchProcedure(c *gin.C
 	c.Status(http.StatusNoContent)
 }
 
-func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Context, collName string, ueId string,
+func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Context, ueId string,
 	OperatorSpecificDataContainer map[string]models.Udr_DR_OperatorSpecificDataContainer,
 ) {
-	filter := bson.M{"ueId": ueId}
-
 	putData := map[string]interface{}{"operatorSpecificDataContainerMap": OperatorSpecificDataContainer}
 	putData["ueId"] = ueId
 
-	original, pd := p.getOperatorSpecificDataForNotification(collName, filter, true)
+	original, pd := p.getOperatorSpecificDataForNotification(c.Request.Context(), ueId, true)
 	if pd != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
 	}
 
-	_, err := mongoapi.RestfulAPIPutOne(collName, filter, putData)
+	err := p.db.PutUeOperatorSpecificData(c.Request.Context(), ueId, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdOperatorSpecificDataPutProcedure err: %+v", err)
 		problemDetails := util.ProblemDetailsSystemFailure("Failed to update operator-specific data")
@@ -523,7 +511,7 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Con
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
-	modified, pd := p.getOperatorSpecificDataForNotification(collName, filter, false)
+	modified, pd := p.getOperatorSpecificDataForNotification(c.Request.Context(), ueId, false)
 	if pd != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
@@ -534,12 +522,10 @@ func (p *Processor) PolicyDataUesUeIdOperatorSpecificDataPutProcedure(c *gin.Con
 }
 
 func (p *Processor) PolicyDataUesUeIdSmDataGetProcedure(
-	c *gin.Context, collName string, ueId string, snssai models.Snssai,
+	c *gin.Context, ueId string, snssai models.Snssai,
 	dnn string,
 ) {
-	filter := bson.M{"ueId": ueId}
-
-	smPolicyData, pd := p.GetDataFromDBWithArg(collName, filter, mongoapi.COLLATION_STRENGTH_IGNORE_CASE)
+	smPolicyData, pd := dbResult(p.db.GetUeSmPolicyDataIgnoreCase(c.Request.Context(), ueId))
 	if pd != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
@@ -608,8 +594,7 @@ func (p *Processor) PolicyDataUesUeIdSmDataGetProcedure(
 		tmpSmPolicySnssaiData[snssai] = snssaiData
 	}
 	smPolicyDataResp.SmPolicySnssaiData = tmpSmPolicySnssaiData
-	filter = bson.M{"ueId": ueId}
-	usageMonDataMapArray, err := mongoapi.RestfulAPIGetMany("policyData.ues.smData.usageMonData", filter)
+	usageMonDataMapArray, err := p.db.ListUsageMonData(c.Request.Context(), ueId)
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdSmDataGetProcedure err: %+v", err)
 		problemDetails := util.ProblemDetailsSystemFailure("Failed to query SM policy usage monitoring data")
@@ -632,12 +617,10 @@ func (p *Processor) PolicyDataUesUeIdSmDataGetProcedure(
 	c.JSON(http.StatusOK, smPolicyDataResp)
 }
 
-func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collName string, ueId string,
+func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, ueId string,
 	UsageMonData map[string]models.Udr_DR_UsageMonData,
 ) {
-	filter := bson.M{"ueId": ueId}
-
-	usageMonDataBefore, err := mongoapi.RestfulAPIGetMany(collName, filter)
+	usageMonDataBefore, err := p.db.ListUsageMonData(c.Request.Context(), ueId)
 	if err != nil {
 		pd := util.ProblemDetailsSystemFailure("Failed to query SM policy usage monitoring data")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -659,12 +642,11 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 	successAll := true
 	for k, usageMonData := range UsageMonData {
 		limitId := k
-		filterTmp := bson.M{"ueId": ueId, "limitId": limitId}
-		if err := mongoapi.RestfulAPIMergePatch(collName, filterTmp, util.ToBsonM(usageMonData)); err != nil {
+		if err := p.db.MergePatchUsageMonData(c.Request.Context(), ueId, limitId, util.ToDocument(usageMonData)); err != nil {
 			successAll = false
 		} else {
 			var usageMonData models.Udr_DR_UsageMonData
-			usageMonDataBsonM, pd := p.GetDataFromDB(collName, filterTmp)
+			usageMonDataBsonM, pd := dbResult(p.db.GetUsageMonDataByLimitId(c.Request.Context(), ueId, limitId))
 			if pd != nil {
 				logger.DataRepoLog.Errorf("PolicyDataUesUeIdSmDataPatchProcedure err: %s", pd.Detail)
 				c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -686,7 +668,7 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 	}
 
 	if successAll {
-		smPolicyDataBsonM, pd := p.GetDataFromDB("policyData.ues.smData", filter)
+		smPolicyDataBsonM, pd := dbResult(p.db.GetUeSmPolicyData(c.Request.Context(), ueId))
 		if pd != nil {
 			logger.DataRepoLog.Errorf("PolicyDataUesUeIdSmDataPatchProcedure err: %s", pd.Detail)
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -697,10 +679,7 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 		if err := json.Unmarshal(util.MapToByte(smPolicyDataBsonM), &smPolicyData); err != nil {
 			logger.DataRepoLog.Warnln(err)
 		}
-
-		collName := "policyData.ues.smData.usageMonData"
-		filter := bson.M{"ueId": ueId}
-		usageMonDataMapArray, err := mongoapi.RestfulAPIGetMany(collName, filter)
+		usageMonDataMapArray, err := p.db.ListUsageMonData(c.Request.Context(), ueId)
 		if err != nil {
 			logger.DataRepoLog.Errorf("PolicyDataUesUeIdSmDataPatchProcedure err: %+v", err)
 			problemDetails := util.ProblemDetailsSystemFailure("Failed to query SM policy usage monitoring data")
@@ -763,18 +742,16 @@ func (p *Processor) PolicyDataUesUeIdSmDataPatchProcedure(c *gin.Context, collNa
 }
 
 func (p *Processor) PolicyDataUesUeIdSmDataUsageMonIdDeleteProcedure(
-	c *gin.Context, collName string, ueId string, usageMonId string,
+	c *gin.Context, ueId string, usageMonId string,
 ) {
-	filter := bson.M{"ueId": ueId, "usageMonId": usageMonId}
-	p.DeleteDataFromDB(collName, filter)
+	logDeleteError(p.db.DeleteUsageMonData(c.Request.Context(), ueId, usageMonId))
 	c.Status(http.StatusNoContent)
 }
 
-func (p *Processor) PolicyDataUesUeIdSmDataUsageMonIdGetProcedure(c *gin.Context, collName string, usageMonId string,
+func (p *Processor) PolicyDataUesUeIdSmDataUsageMonIdGetProcedure(c *gin.Context, usageMonId string,
 	ueId string,
 ) {
-	filter := bson.M{"ueId": ueId, "usageMonId": usageMonId}
-	data, pd := p.GetDataFromDB(collName, filter)
+	data, pd := dbResult(p.db.GetUsageMonData(c.Request.Context(), ueId, usageMonId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdSmDataUsageMonIdGetProcedure err: %s", pd.Detail)
 		pd := util.ProblemDetailsNotFound("DATA_NOT_FOUND")
@@ -786,15 +763,14 @@ func (p *Processor) PolicyDataUesUeIdSmDataUsageMonIdGetProcedure(c *gin.Context
 }
 
 func (p *Processor) PolicyDataUesUeIdSmDataUsageMonIdPutProcedure(
-	c *gin.Context, collName string, ueId string, usageMonId string,
+	c *gin.Context, ueId string, usageMonId string,
 	usageMonData models.Udr_DR_UsageMonData,
 ) {
-	putData := util.ToBsonM(usageMonData)
+	putData := util.ToDocument(usageMonData)
 	putData["ueId"] = ueId
 	putData["usageMonId"] = usageMonId
-	filter := bson.M{"ueId": ueId, "usageMonId": usageMonId}
 
-	_, err := mongoapi.RestfulAPIPutOne(collName, filter, putData)
+	err := p.db.PutUsageMonData(c.Request.Context(), ueId, usageMonId, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdSmDataUsageMonIdPutProcedure err: %+v", err)
 		pd := util.ProblemDetailsUpspecified("")
@@ -805,9 +781,8 @@ func (p *Processor) PolicyDataUesUeIdSmDataUsageMonIdPutProcedure(
 	c.JSON(http.StatusOK, putData)
 }
 
-func (p *Processor) PolicyDataUesUeIdUePolicySetGetProcedure(c *gin.Context, collName string, ueId string) {
-	filter := bson.M{"ueId": ueId}
-	data, pd := p.GetDataFromDB(collName, filter)
+func (p *Processor) PolicyDataUesUeIdUePolicySetGetProcedure(c *gin.Context, ueId string) {
+	data, pd := dbResult(p.db.GetUePolicySet(c.Request.Context(), ueId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdUePolicySetGetProcedure err: %s", pd.Detail)
 		pd := util.ProblemDetailsNotFound("DATA_NOT_FOUND")
@@ -818,21 +793,21 @@ func (p *Processor) PolicyDataUesUeIdUePolicySetGetProcedure(c *gin.Context, col
 	c.JSON(http.StatusOK, data)
 }
 
-func (p *Processor) PolicyDataUesUeIdUePolicySetPatchProcedure(c *gin.Context, collName string, ueId string,
+func (p *Processor) PolicyDataUesUeIdUePolicySetPatchProcedure(c *gin.Context, ueId string,
 	UePolicySet models.Udr_DR_UePolicySet,
 ) {
-	patchData := util.ToBsonM(UePolicySet)
+	patchData := util.ToDocument(UePolicySet)
 	patchData["ueId"] = ueId
-	filter := bson.M{"ueId": ueId}
 
 	var original models.Udr_DR_UePolicySet
-	if pd := p.getPolicyDataForNotification(collName, filter, &original, true); pd != nil {
+	before, err := p.db.GetUePolicySet(c.Request.Context(), ueId)
+	if pd := decodePolicyDataForNotification(before, err, &original, true); pd != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		c.JSON(int(pd.Status), pd)
 		return
 	}
 
-	if err := mongoapi.RestfulAPIMergePatch(collName, filter, patchData); err != nil {
+	if err := p.db.MergePatchUePolicySet(c.Request.Context(), ueId, patchData); err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdUePolicySetPatchProcedure err: %+v", err)
 		pd := util.ProblemDetailsModifyNotAllowed("")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -841,7 +816,7 @@ func (p *Processor) PolicyDataUesUeIdUePolicySetPatchProcedure(c *gin.Context, c
 	}
 
 	var uePolicySet models.Udr_DR_UePolicySet
-	uePolicySetBsonM, pd := p.GetDataFromDB(collName, filter)
+	uePolicySetBsonM, pd := dbResult(p.db.GetUePolicySet(c.Request.Context(), ueId))
 	if pd != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdUePolicySetPatchProcedure err: %s", pd.Detail)
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -859,14 +834,13 @@ func (p *Processor) PolicyDataUesUeIdUePolicySetPatchProcedure(c *gin.Context, c
 	c.Status(http.StatusNoContent)
 }
 
-func (p *Processor) PolicyDataUesUeIdUePolicySetPutProcedure(c *gin.Context, collName string, ueId string,
+func (p *Processor) PolicyDataUesUeIdUePolicySetPutProcedure(c *gin.Context, ueId string,
 	UePolicySet models.Udr_DR_UePolicySet,
 ) {
-	putData := util.ToBsonM(UePolicySet)
+	putData := util.ToDocument(UePolicySet)
 	putData["ueId"] = ueId
-	filter := bson.M{"ueId": ueId}
 
-	existed, err := mongoapi.RestfulAPIPutOne(collName, filter, putData)
+	existed, err := p.db.PutUePolicySet(c.Request.Context(), ueId, putData)
 	if err != nil {
 		logger.DataRepoLog.Errorf("PolicyDataUesUeIdUePolicySetPutProcedure err: %+v", err)
 		c.Status(http.StatusInternalServerError)

@@ -11,18 +11,18 @@ package processor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/openapi/models"
 	udr_context "github.com/free5gc/udr/internal/context"
+	"github.com/free5gc/udr/internal/db"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
-	"github.com/free5gc/util/mongoapi"
 )
 
 func (p *Processor) ApplicationDataInfluenceDataSubsToNotifyGetProcedure(
@@ -111,12 +111,10 @@ func (p *Processor) ApplicationDataInfluenceDataSubsToNotifySubscriptionIdPostPr
 }
 
 func (p *Processor) ApplicationDataInfluenceDataInfluenceIdDeleteProcedure(
-	c *gin.Context, collName, influenceId string,
+	c *gin.Context, influenceId string,
 ) {
-	filter := bson.M{"influenceId": influenceId}
-
-	mapData, err := mongoapi.RestfulAPIGetOne(collName, filter)
-	if err != nil {
+	mapData, err := p.db.GetInfluenceData(c.Request.Context(), influenceId)
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		logger.DataRepoLog.Errorf("ApplicationDataInfluenceDataInfluenceIdDeleteProcedure err: %+v", err)
 		pd := util.ProblemDetailsUpspecified("")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -144,7 +142,7 @@ func (p *Processor) ApplicationDataInfluenceDataInfluenceIdDeleteProcedure(
 		}
 	}
 
-	if err := mongoapi.RestfulAPIDeleteOne(collName, filter); err != nil {
+	if err := p.db.DeleteInfluenceData(c.Request.Context(), influenceId); err != nil {
 		logger.DataRepoLog.Errorf("InfluIdDelProcedure: %+v", err)
 		pd := util.ProblemDetailsUpspecified(err.Error())
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)

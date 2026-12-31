@@ -75,10 +75,12 @@ type Configuration struct {
 	NfInstanceId    string         `yaml:"nfInstanceId,omitempty" valid:"optional,uuidv4"`
 	Sbi             *Sbi           `yaml:"sbi" valid:"required"`
 	Metrics         *Metrics       `yaml:"metrics,omitempty" valid:"optional"`
-	DbConnectorType DbType         `yaml:"dbConnectorType" valid:"required,in(mongodb)"`
-	Mongodb         *Mongodb       `yaml:"mongodb" valid:"optional"`
-	NrfUri          string         `yaml:"nrfUri" valid:"url,required"`
-	NrfCertPem      string         `yaml:"nrfCertPem,omitempty" valid:"optional"`
+	Db              *DbConfig      `yaml:"db,omitempty" valid:"optional"`
+	// Deprecated: use Db instead.
+	DbConnectorType DbType   `yaml:"dbConnectorType,omitempty" valid:"-"`
+	Mongodb         *Mongodb `yaml:"mongodb,omitempty" valid:"-"`
+	NrfUri          string   `yaml:"nrfUri" valid:"url,required"`
+	NrfCertPem      string   `yaml:"nrfCertPem,omitempty" valid:"optional"`
 
 	// NfHeartBeatTimer is the fallback heartbeat interval in seconds, from 1 to
 	// 3600 as the NRF accepts. The interval the NRF assigns always wins.
@@ -92,6 +94,9 @@ type Logger struct {
 }
 
 func (c *Configuration) validate() (bool, error) {
+	if _, err := c.GetDbConfig(); err != nil {
+		return false, govalidator.Errors{err}
+	}
 	if c.NfInstanceId == "" {
 		c.NfInstanceId = uuid.New().String()
 	}
@@ -443,4 +448,48 @@ func (c *Config) GetTLSVerify() bool {
 	defer c.RUnlock()
 	return c.Configuration != nil && c.Configuration.Sbi != nil &&
 		c.Configuration.Sbi.Tls != nil && c.Configuration.Sbi.Tls.Verify
+}
+
+// DbConfig selects a database implementation without depending on internal/db.
+type DbConfig struct {
+	Type       string      `yaml:"type" valid:"required,in(mongodb|postgresql)"`
+	Mongodb    *Mongodb    `yaml:"mongodb,omitempty" valid:"optional"`
+	Postgresql *Postgresql `yaml:"postgresql,omitempty" valid:"optional"`
+}
+
+// Postgresql connects to an existing database and initialized UDR schema.
+type Postgresql struct {
+	Dsn    string `yaml:"dsn" valid:"required"`
+	Schema string `yaml:"schema,omitempty" valid:"optional"`
+}
+
+// GetDbConfig gives the new configuration precedence over deprecated fields.
+// An invalid explicit db block never falls back to the old configuration.
+func (c *Configuration) GetDbConfig() (*DbConfig, error) {
+	if c == nil {
+		return nil, fmt.Errorf("missing UDR configuration")
+	}
+	cfg := c.Db
+	if cfg == nil {
+		cfg = &DbConfig{Type: string(c.DbConnectorType), Mongodb: c.Mongodb}
+	}
+	switch cfg.Type {
+	case "postgresql":
+		if cfg.Postgresql == nil {
+			return nil, fmt.Errorf("missing db.postgresql configuration")
+		}
+		if _, err := govalidator.ValidateStruct(cfg.Postgresql); err != nil {
+			return nil, err
+		}
+	case "mongodb":
+		if cfg.Mongodb == nil {
+			return nil, fmt.Errorf("missing db.mongodb configuration")
+		}
+		if _, err := govalidator.ValidateStruct(cfg.Mongodb); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("unsupported db type %q", cfg.Type)
+	}
+	return cfg, nil
 }

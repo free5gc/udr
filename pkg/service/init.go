@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
@@ -14,6 +15,8 @@ import (
 	"github.com/free5gc/openapi"
 	NFManagement "github.com/free5gc/openapi/nrf/NFMgmt"
 	udr_context "github.com/free5gc/udr/internal/context"
+	"github.com/free5gc/udr/internal/db"
+	"github.com/free5gc/udr/internal/db/dbfactory"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/sbi"
 	"github.com/free5gc/udr/internal/sbi/consumer"
@@ -22,7 +25,6 @@ import (
 	"github.com/free5gc/udr/pkg/factory"
 	"github.com/free5gc/util/metrics"
 	"github.com/free5gc/util/metrics/utils"
-	"github.com/free5gc/util/mongoapi"
 )
 
 type UdrApp struct {
@@ -37,6 +39,7 @@ type UdrApp struct {
 	metricsServer *metrics.Server
 	processor     *processor.Processor
 	consumer      *consumer.Consumer
+	database      db.UdrDbOperation
 }
 
 var _ app.App = &UdrApp{}
@@ -47,20 +50,43 @@ func NewApp(ctx context.Context, cfg *factory.Config, tlsKeyLogPath string) (*Ud
 	); err != nil {
 		return nil, err
 	}
+	dbCfg, err := cfg.Configuration.GetDbConfig()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Configuration.Db == nil {
+		logger.InitLog.Warn("dbConnectorType and mongodb are deprecated; use configuration.db")
+	}
+	database, err := dbfactory.NewUdrDb(ctx, dbCfg)
+	if err != nil {
+		return nil, err
+	}
+	initialized := false
+	defer func() {
+		if !initialized {
+			closeDatabase(database)
+		}
+	}()
 	udr_context.Init()
 
 	udr := &UdrApp{
-		cfg:    cfg,
-		udrCtx: udr_context.GetSelf(),
-		wg:     sync.WaitGroup{},
+		cfg:      cfg,
+		database: database,
+		udrCtx:   udr_context.GetSelf(),
+		wg:       sync.WaitGroup{},
 	}
 	udr.ctx, udr.cancel = context.WithCancel(ctx)
+	defer func() {
+		if !initialized {
+			udr.cancel()
+		}
+	}()
 
 	udr.SetLogEnable(cfg.GetLogEnable())
 	udr.SetLogLevel(cfg.GetLogLevel())
 	udr.SetReportCaller(cfg.GetLogReportCaller())
 
-	processor := processor.NewProcessor(udr)
+	processor := processor.NewProcessor(udr, database)
 	udr.processor = processor
 
 	consumer, err := consumer.NewConsumer(udr)
@@ -82,6 +108,7 @@ func NewApp(ctx context.Context, cfg *factory.Config, tlsKeyLogPath string) (*Ud
 		}
 	}
 
+	initialized = true
 	return udr, nil
 }
 
@@ -187,7 +214,16 @@ func (a *UdrApp) deregisterFromNrf() {
 	logger.InitLog.Infof("Deregister from NRF successfully")
 }
 
+func closeDatabase(database db.UdrDbOperation) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := database.Close(ctx); err != nil {
+		logger.InitLog.Errorf("Close DB: %v", err)
+	}
+}
+
 func (a *UdrApp) Start() {
+	defer closeDatabase(a.database)
 	err := a.registerToNrf(a.ctx)
 	registered := err == nil
 	if err != nil {
@@ -199,16 +235,9 @@ func (a *UdrApp) Start() {
 
 	// get config file info
 	logger.InitLog.Infoln("Server started")
-	config := factory.UdrConfig
-	mongodb := config.Configuration.Mongodb
+	config := a.cfg
 
 	logger.InitLog.Infof("UDR Config Info: Version[%s] Description[%s]", config.Info.Version, config.Info.Description)
-
-	// Connect to MongoDB
-	if err := mongoapi.SetMongoDB(mongodb.Name, mongodb.Url); err != nil {
-		logger.InitLog.Errorf("UDR start set MongoDB error: %+v", err)
-		return
-	}
 
 	// Graceful deregister when panic
 	defer func() {

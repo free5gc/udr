@@ -1,6 +1,9 @@
 package sbi
 
 import (
+	"context"
+	"time"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -26,13 +29,31 @@ func AddService(group *gin.RouterGroup, routes []Route) {
 		case "GET":
 			group.GET(route.Pattern, route.HandlerFunc)
 		case "PATCH":
-			group.PATCH(route.Pattern, route.HandlerFunc)
+			group.PATCH(route.Pattern, writeContext, route.HandlerFunc)
 		case "POST":
-			group.POST(route.Pattern, route.HandlerFunc)
+			group.POST(route.Pattern, writeContext, route.HandlerFunc)
 		case "PUT":
-			group.PUT(route.Pattern, route.HandlerFunc)
+			group.PUT(route.Pattern, writeContext, route.HandlerFunc)
 		case "DELETE":
-			group.DELETE(route.Pattern, route.HandlerFunc)
+			group.DELETE(route.Pattern, writeContext, route.HandlerFunc)
 		}
 	}
+}
+
+// A client can leave while COMMIT is being acknowledged. Allow the handler
+// to read back the write and start notifications, but bound pool occupancy.
+func writeContext(c *gin.Context) {
+	client := c.Request.Context()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(client), 30*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(client, func() {
+		select {
+		case <-time.After(5 * time.Second):
+			cancel()
+		case <-ctx.Done():
+		}
+	})
+	defer stop()
+	c.Request = c.Request.WithContext(ctx)
+	c.Next()
 }

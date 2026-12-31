@@ -13,18 +13,16 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.mongodb.org/mongo-driver/bson"
 
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
 )
 
-func (p *Processor) GetSharedDataProcedure(c *gin.Context, collName string, sharedDataIds []string) {
+func (p *Processor) GetSharedDataProcedure(c *gin.Context, sharedDataIds []string) {
 	var sharedDataArray []map[string]interface{}
 	for _, sharedDataId := range sharedDataIds {
-		filter := bson.M{"sharedDataId": sharedDataId}
-		sharedData, pd := p.GetDataFromDB(collName, filter)
+		sharedData, pd := dbResult(p.db.GetSharedData(c.Request.Context(), sharedDataId))
 		if pd != nil && pd.Status == http.StatusInternalServerError {
 			logger.DataRepoLog.Errorf("GetSharedDataProcedure err: %s", pd.Detail)
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)

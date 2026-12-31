@@ -22,7 +22,7 @@ import (
 )
 
 func (p *Processor) CreateSdmSubscriptionsProcedure(c *gin.Context, SdmSubscription models.Udr_DR_SdmSubscription,
-	collName string, ueId string,
+	ueId string,
 ) {
 	udrSelf := udr_context.GetSelf()
 
