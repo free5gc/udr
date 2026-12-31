@@ -1485,12 +1485,58 @@ func (s *Server) HandlePolicyDataUesUeIdSmDataGet(c *gin.Context) {
 	s.Processor().PolicyDataUesUeIdSmDataGetProcedure(c, ueId, sNssai, dnn)
 }
 
-// HTTPPolicyDataUesUeIdSmDataPatch - Need to be fixed
-func (s *Server) HandlePolicyDataUesUeIdSmDataPatch(c *gin.Context) {
-	var usageMonDataMap map[string]models.Udr_DR_UsageMonData
+func isUsageMonMap(fields map[string]json.RawMessage) bool {
+	for key, value := range fields {
+		if key == "allowedUsage" || key == "scopes" || len(value) == 0 || value[0] != '{' {
+			return false
+		}
+	}
+	return len(fields) > 0
+}
 
-	if err := getDataFromRequestBody(c, &usageMonDataMap); err != nil {
+// HTTPPolicyDataUesUeIdSmDataPatch modifies usage monitoring data.
+func (s *Server) HandlePolicyDataUesUeIdSmDataPatch(c *gin.Context) {
+	var fields map[string]json.RawMessage
+	if err := getDataFromRequestBody(c, &fields); err != nil {
 		return
+	}
+	// TS 29.519 SmPolicyDataPatch wraps the map in umData. Older clients
+	// send a bare map, where "umData" can itself be a limit identifier.
+	prefix := "/"
+	if raw, ok := fields["umData"]; ok {
+		var wrapped map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &wrapped); err != nil {
+			util.GinProblemJson(c, util.ProblemDetailsMalformedReqSyntax(err.Error()))
+			return
+		}
+		if c.ContentType() == "application/merge-patch+json" || len(fields) == 1 && isUsageMonMap(wrapped) {
+			fields = wrapped
+			prefix = "/umData/"
+		}
+	}
+	// Validate every key before the processor can write or notify any entry.
+	usageMonDataMap := make(map[string]models.Udr_DR_UsageMonData, len(fields))
+	for key, raw := range fields {
+		var entry struct {
+			models.Udr_DR_UsageMonData
+			LimitID json.RawMessage `json:"limitId"`
+		}
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			util.GinProblemJson(c, util.ProblemDetailsMalformedReqSyntax(err.Error()))
+			return
+		}
+		if entry.LimitID != nil {
+			var id string
+			if err := json.Unmarshal(entry.LimitID, &id); err != nil || id == "" || id != key {
+				pointer := prefix + strings.NewReplacer("~", "~0", "/", "~1").Replace(key) + "/limitId"
+				pd := util.ProblemDetailsKeyChange(pointer)
+				c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+				util.GinProblemJson(c, pd)
+				return
+			}
+			entry.LimitId = id
+		}
+		usageMonDataMap[key] = entry.Udr_DR_UsageMonData
 	}
 	logger.DataRepoLog.Tracef("Handle PolicyDataUesUeIdSmDataPatch")
 	ueId := c.Params.ByName("ueId")

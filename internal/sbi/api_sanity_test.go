@@ -15,6 +15,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/free5gc/udr/internal/db"
 	"github.com/free5gc/udr/internal/db/mocks"
 	"github.com/free5gc/udr/internal/db/mongodb"
+	"github.com/free5gc/udr/internal/db/postgresql"
 	"github.com/free5gc/udr/internal/logger"
 	"github.com/free5gc/udr/internal/sbi/processor"
 	"github.com/free5gc/udr/internal/util"
@@ -513,19 +516,99 @@ func TestUDR_SMPolicyKeys(t *testing.T) {
 	}
 }
 
-// Exercise the public routes through MongoDB and the outgoing HTTP callback.
-// Expected payloads follow TS 29.519 5.4.2.10 notes 2-4 and 5.4.2.11.
+// Cancel at the boundary between a real write and the notification read.
+type cancelAfterPut struct {
+	db.UdrDbOperation
+	cancel context.CancelFunc
+}
+
+func (d *cancelAfterPut) PutUeOperatorSpecificData(ctx context.Context, ueId string, data db.Document) error {
+	err := d.UdrDbOperation.PutUeOperatorSpecificData(ctx, ueId, data)
+	if err == nil && d.cancel != nil {
+		d.cancel()
+		d.cancel = nil
+	}
+	return err
+}
+
 func TestUDR_PolicyNotifications(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping testing in short mode")
 	}
-	mongoURL := os.Getenv("MONGODB_URL")
-	if mongoURL == "" {
-		mongoURL = "mongodb://localhost:27017"
+	const ue = "imsi-001010000000091"
+	// Seed the provisioned data that has no public PUT route.
+	fixtures := []struct {
+		collection, table, body string
+	}{
+		{
+			"policyData.ues.smData", "policy_ue_sm_data",
+			`{"smPolicySnssaiData":{"1-010203":{"snssai":{"sst":1,"sd":"010203"}}}}`,
+		},
+		{
+			"subscriptionData.authenticationData.authenticationSubscription", "subscription_authentication",
+			`{"authenticationMethod":"5G_AKA"}`,
+		},
+		{"subscriptionData.contextData.amf3gppAccess", "subscription_amf_3gpp_registration", `{"purgeFlag":false}`},
+		{"subscriptionData.contextData.amfNon3gppAccess", "subscription_amf_non_3gpp_registration", `{"purgeFlag":false}`},
+		{"subscriptionData.operatorSpecificData", "subscription_operator_specific_data", `{}`},
+		{"subscriptionData.ppData", "subscription_pp_data", `{}`},
 	}
-	database, connectErr := mongodb.NewUdr(t.Context(), &factory.Mongodb{Name: "test5gc", Url: mongoURL})
-	require.NoError(t, connectErr)
-	t.Cleanup(func() { require.NoError(t, database.Close(context.Background())) })
+	t.Run("MongoDB", func(t *testing.T) {
+		mongoURL := os.Getenv("MONGODB_URL")
+		if mongoURL == "" {
+			t.Skip("set MONGODB_URL to run MongoDB API tests")
+		}
+		name := "udr_api_" + uuid.NewString()
+		store, err := mongodb.NewUdr(t.Context(), &factory.Mongodb{Name: name, Url: mongoURL})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, store.Close(context.Background())) })
+		database := mongoapi.Client.Database(name)
+		t.Cleanup(func() { require.NoError(t, database.Drop(context.Background())) })
+		for _, fixture := range fixtures {
+			var data bson.M
+			require.NoError(t, json.Unmarshal([]byte(fixture.body), &data))
+			data["ueId"] = ue
+			_, err = database.Collection(fixture.collection).InsertOne(t.Context(), data)
+			require.NoError(t, err)
+		}
+		testPolicyNotifications(t, store)
+	})
+	t.Run("PostgreSQL", func(t *testing.T) {
+		dsn := os.Getenv("POSTGRESQL_DSN")
+		if dsn == "" {
+			t.Skip("set POSTGRESQL_DSN to run PostgreSQL API tests")
+		}
+		ctx := t.Context()
+		conn, err := pgx.Connect(ctx, dsn)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, conn.Close(context.Background())) })
+		schema := "udr_api_" + uuid.NewString()
+		name := pgx.Identifier{schema}.Sanitize()
+		_, err = conn.Exec(ctx, "CREATE SCHEMA "+name)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, dropErr := conn.Exec(context.Background(), "DROP SCHEMA "+name+" CASCADE")
+			require.NoError(t, dropErr)
+		})
+		migration, err := os.ReadFile("../db/postgresql/migrations/001_init.sql")
+		require.NoError(t, err)
+		_, err = conn.Exec(ctx, "SET search_path TO "+name+";"+string(migration))
+		require.NoError(t, err)
+		for _, fixture := range fixtures {
+			_, err = conn.Exec(ctx, "INSERT INTO "+pgx.Identifier{fixture.table}.Sanitize()+
+				" (doc) VALUES ($1::jsonb || jsonb_build_object('ueId', $2::text))", fixture.body, ue)
+			require.NoError(t, err)
+		}
+		store, err := postgresql.NewUdr(ctx, &factory.Postgresql{Dsn: dsn, Schema: schema})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, store.Close(context.Background())) })
+		testPolicyNotifications(t, store)
+	})
+}
+
+// Expected payloads follow TS 29.519 5.4.2.10 notes 2-4 and 5.4.2.11.
+func testPolicyNotifications(t *testing.T, store db.UdrDbOperation) {
+	database := &cancelAfterPut{UdrDbOperation: store}
 	self := udr_context.GetSelf()
 	originalSubscriptions := self.PolicyDataSubscriptions
 	originalID := self.PolicyDataSubscriptionIDGenerator
@@ -563,8 +646,9 @@ func TestUDR_PolicyNotifications(t *testing.T) {
 	callbackServer.Start()
 	defer callbackServer.Close()
 	router := setupHttpServer(t, database)
-	request := func(method, uri, body string, status int) *httptest.ResponseRecorder {
-		r := httptest.NewRequestWithContext(context.Background(), method, uri, bytes.NewBufferString(body))
+	requestCtx := t.Context()
+	send := func(t *testing.T, method, uri, body string, status int) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(requestCtx, method, uri, bytes.NewBufferString(body))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)
@@ -576,13 +660,61 @@ func TestUDR_PolicyNotifications(t *testing.T) {
 	const operator = prefix + "/policy-data/ues/" + ue + "/operator-specific-data"
 	const policy = prefix + "/policy-data/ues/" + ue + "/ue-policy-set"
 	resourceURI := self.GetIPv4GroupUri(udr_context.NUDR_DR) + "/policy-data/ues/" + ue + "/operator-specific-data"
-	for _, collection := range []string{
-		"policyData.ues.operatorSpecificData", "policyData.ues.uePolicySet",
-		"policyData.ues.smData", "policyData.ues.smData.usageMonData",
-	} {
-		filter := bson.M{"ueId": ue}
-		require.NoError(t, mongoapi.RestfulAPIDeleteOne(collection, filter))
-		t.Cleanup(func() { require.NoError(t, mongoapi.RestfulAPIDeleteOne(collection, filter)) })
+	t.Run("PFD URI identity", func(t *testing.T) {
+		const uri = prefix + "/application-data/pfds/app1"
+		const body = `{"applicationId":"app2","pfds":[{"pfdId":"one","domainNames":["example.org"]}]}`
+		for _, status := range []int{http.StatusCreated, http.StatusOK} {
+			w := send(t, http.MethodPut, uri, body, status)
+			if status == http.StatusCreated {
+				location := self.GetIPv4GroupUri(udr_context.NUDR_DR) + "/application-data/pfds/app1"
+				require.Equal(t, location, w.Header().Get("Location"))
+			}
+			require.Contains(t, w.Body.String(), `"applicationId":"app1"`)
+		}
+		list, err := store.ListPfds(t.Context())
+		require.NoError(t, err)
+		require.Len(t, list, 1)
+		require.Equal(t, "app1", list[0]["applicationId"])
+	})
+	t.Run("subscription lookup key", func(t *testing.T) {
+		previous := self.SubscriptionDataSubscriptions
+		previousID := self.SubscriptionDataSubscriptionIDGenerator
+		self.SubscriptionDataSubscriptions = make(map[string]*udr_context.SubscriptionDataSubscriptionRecord)
+		t.Cleanup(func() {
+			self.SubscriptionDataSubscriptions = previous
+			self.SubscriptionDataSubscriptionIDGenerator = previousID
+		})
+		id := self.CreateSubscriptionDataSubscription(&models.Udr_DR_SubscriptionDataSubscriptions{
+			UeId: ue, CallbackReference: callbackServer.URL + "/unexpected",
+		}, udr_context.SubscriptionCallbackTarget{})
+		defer self.DeleteSubscriptionDataSubscription(id)
+		for _, path := range []string{
+			"/context-data/amf-3gpp-access", "/context-data/amf-non-3gpp-access",
+			"/authentication-data/authentication-subscription", "/operator-specific-data", "/pp-data",
+		} {
+			t.Run(path, func(t *testing.T) {
+				uri := prefix + "/subscription-data/" + ue + path
+				before := send(t, http.MethodGet, uri, "", http.StatusOK)
+				w := send(t, http.MethodPatch, uri,
+					`[{"op":"replace","path":"/ueId","value":"imsi-001010000000092"}]`, http.StatusForbidden)
+				require.Equal(t, "application/problem+json", w.Header().Get("Content-Type"))
+				var pd models.ProblemDetails
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &pd))
+				require.Equal(t, "MODIFICATION_NOT_ALLOWED", pd.Cause)
+				require.Len(t, pd.InvalidParams, 1)
+				require.Equal(t, "/ueId", pd.InvalidParams[0].Param)
+				after := send(t, http.MethodGet, uri, "", http.StatusOK)
+				require.JSONEq(t, before.Body.String(), after.Body.String())
+			})
+		}
+		select {
+		case event := <-received:
+			t.Fatalf("unexpected callback %s", event.path)
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
+	request := func(method, uri, body string, status int) *httptest.ResponseRecorder {
+		return send(t, method, uri, body, status)
 	}
 	request(http.MethodPut, operator, `{"private":{"dataType":"string","value":"one"},`+
 		`"public":{"dataType":"string","value":"one"}}`, http.StatusOK)
@@ -668,8 +800,14 @@ func TestUDR_PolicyNotifications(t *testing.T) {
 		request(http.MethodPost, prefix+"/policy-data/subs-to-notify", body, http.StatusBadRequest)
 		request(http.MethodPut, excludedLocation, body, http.StatusBadRequest)
 	}
+	var cancel context.CancelFunc
+	requestCtx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	database.cancel = cancel
 	request(http.MethodPatch, operator, `[{"op":"replace","path":"/private/value","value":"two"}]`,
 		http.StatusNoContent)
+	require.ErrorIs(t, requestCtx.Err(), context.Canceled)
+	requestCtx = t.Context()
 	collect(map[string]string{
 		"/full": `[{"opSpecDataMap":{"private":{"dataType":"string","value":"two"},` +
 			`"public":{"dataType":"string","value":"one"}}}]`,
@@ -725,13 +863,6 @@ func TestUDR_PolicyNotifications(t *testing.T) {
 
 	const parent = prefix + "/policy-data/ues/" + ue + "/sm-data"
 	const child = parent + "/limit-1"
-	_, err := mongoapi.RestfulAPIPutOne("policyData.ues.smData", bson.M{"ueId": ue}, bson.M{
-		"ueId": ue,
-		"smPolicySnssaiData": map[string]models.Udr_DR_SmPolicySnssaiData{
-			"1-010203": {Snssai: &models.Snssai{Sst: 1, Sd: "010203"}},
-		},
-	})
-	require.NoError(t, err)
 	request(http.MethodPut, child,
 		`{"limitId":"limit-1","umLevel":"SESSION_LEVEL","resetTime":"2026-01-01T00:00:00Z"}`, http.StatusOK)
 	create("sm-only", parent, "0", "")
@@ -744,6 +875,20 @@ func TestUDR_PolicyNotifications(t *testing.T) {
 			`"monitoredResourceUris":["`+parent+`","`+child+`"],`+
 			`"monResItems":[{"monResourceUri":"`+parent+`","items":["/umData/other-limit"]}]}`,
 		http.StatusCreated)
+	for _, body := range []string{
+		`{"limit-1":{"limitId":"limit-2"}}`,
+		`{"limit-1":{"limitId":null,"resetTime":"2026-02-01T00:00:00Z"}}`,
+		`{"limit-1":{"limitId":"","resetTime":"2026-02-01T00:00:00Z"}}`,
+		`{"umData":{"limit-1":{"limitId":"limit-2","umLevel":"SESSION_LEVEL"}}}`,
+	} {
+		w = request(http.MethodPatch, parent, body, http.StatusForbidden)
+		require.Contains(t, w.Body.String(), `"cause":"MODIFICATION_NOT_ALLOWED"`)
+		stored, readErr := store.GetUsageMonData(t.Context(), ue, "limit-1")
+		require.NoError(t, readErr)
+		require.Equal(t, "limit-1", stored["limitId"])
+		require.Equal(t, "2026-01-01T00:00:00Z", stored["resetTime"])
+		collect(map[string]string{})
+	}
 	request(http.MethodPatch, parent, `{"limit-1":{"resetTime":"2026-02-01T00:00:00Z"}}`, http.StatusNoContent)
 	w = request(http.MethodGet, child, "", http.StatusOK)
 	require.JSONEq(t, `{"ueId":"`+ue+`","usageMonId":"limit-1",`+

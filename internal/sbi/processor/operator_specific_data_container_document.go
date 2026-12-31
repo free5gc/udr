@@ -16,7 +16,6 @@ import (
 
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
-	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
 )
 
@@ -27,9 +26,7 @@ func (p *Processor) PatchOperSpecDataProcedure(
 	var err error
 	if origValue, newValue, err = p.db.PatchOperatorSpecificData(c.Request.Context(), ueId, patchItem); err != nil {
 		logger.DataRepoLog.Errorf("PatchOperSpecDataProcedure err: %+v", err)
-		pd := util.ProblemDetailsModifyNotAllowed("")
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-		c.JSON(int(pd.Status), pd)
+		subscriptionPatchError(c, err)
 		return
 	}
 	PreHandleOnDataChangeNotify(ueId, CurrentResourceUri, patchItem, origValue, newValue)

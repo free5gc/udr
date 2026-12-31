@@ -16,7 +16,6 @@ import (
 
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/udr/internal/logger"
-	"github.com/free5gc/udr/internal/util"
 	"github.com/free5gc/util/metrics/sbi"
 )
 
@@ -29,9 +28,7 @@ func (p *Processor) ModifyAuthenticationProcedure(
 	var origValue, newValue map[string]interface{}
 	if origValue, newValue, err = p.db.PatchAuthenticationSubscription(c.Request.Context(), ueId, patchItem); err != nil {
 		logger.DataRepoLog.Errorf("ModifyAuthenticationProcedure err: %+v", err)
-		problemDetails := util.ProblemDetailsModifyNotAllowed("")
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
-		c.JSON(http.StatusInternalServerError, problemDetails)
+		subscriptionPatchError(c, err)
 		return
 	}
 	PreHandleOnDataChangeNotify(ueId, CurrentResourceUri, patchItem, origValue, newValue)

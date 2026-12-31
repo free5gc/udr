@@ -51,6 +51,9 @@ func (u *udrPostgres) GetUsageMonDataByLimitId(ctx context.Context, ueId, limitI
 }
 
 func (u *udrPostgres) MergePatchUsageMonData(ctx context.Context, ueId, limitId string, patch db.Document) error {
+	if err := db.ValidateUsageMonPatch(ueId, limitId, patch); err != nil {
+		return err
+	}
 	return u.mergePatch(ctx, tableUsageMonData, "ue_id = $1 AND limit_id = $2", patch, ueId, limitId)
 }
 

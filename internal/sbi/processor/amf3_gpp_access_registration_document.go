@@ -27,9 +27,7 @@ func (p *Processor) AmfContext3gppProcedure(
 	var err error
 	if origValue, newValue, err = p.db.PatchAmf3gppRegistration(c.Request.Context(), ueId, patchItem); err != nil {
 		logger.DataRepoLog.Errorf("AmfContext3gppProcedure err: %+v", err)
-		problemDetails := util.ProblemDetailsModifyNotAllowed("")
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
-		c.JSON(int(problemDetails.Status), problemDetails)
+		subscriptionPatchError(c, err)
 		return
 	}
 

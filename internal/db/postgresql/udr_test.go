@@ -3,7 +3,6 @@ package postgresql
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -60,32 +59,65 @@ func newTestStore(t *testing.T) *udrPostgres {
 
 func TestUdrContract(t *testing.T) {
 	store := newTestStore(t)
-	seed, err := json.Marshal(db.Document{
-		"ueId": "contract-seed", "servingPlmnId": "contract-seed", "pduSessionId": 1,
-		"sharedDataId": "contract-seed", "bdtReferenceId": "contract-seed", "plmnId": "contract-seed",
-		"sponsorId": "contract-seed", "usageMonId": "contract-seed", "influenceId": "contract-seed",
-		"applicationId": "contract-seed", "gpsi": "contract-gpsi", "marker": "original", "retained": "keep",
-		"singleNssai":       db.Document{"sst": 1, "sd": "ABCDEF"},
-		"dnnConfigurations": db.Document{"internet_example": db.Document{}},
-		"dnn":               "internet", "snssai": db.Document{"sst": 1, "sd": "ABCDEF"},
-		"supi": "contract-supi", "interGroupId": "contract-group",
-	})
-	require.NoError(t, err)
-	for _, table := range []string{
-		tableAmf3gppRegistration, tableAmfNon3gppRegistration, tableSmfRegistration,
-		tableSmsf3gppRegistration, tableSmsfNon3gppRegistration,
-		tableAuthenticationSubscription, tableAuthenticationStatus, tableAuthenticationSoR,
-		tableAmData, tableSmfSelectionData, tableSmsData, tableSmsMngData, tableTraceData,
-		tableSharedData, tableOdbData, tableEeProfileData, tableOperatorSpecificData, tablePpData,
-		tableBdtData, tablePlmnUePolicySet, tableSponsorConnectivityData, tableUeAmPolicyData,
-		tableUeSmPolicyData, tableUeOperatorSpecificData, tableUsageMonData, tableUePolicySet,
-		tableInfluenceData, tablePfd, tableSmData, tableIdentityData,
-	} {
-		_, err = store.pool.Exec(context.Background(),
-			"INSERT INTO "+pgx.Identifier{table}.Sanitize()+" (doc) VALUES ($1)", seed)
-		require.NoError(t, err)
+	resources := map[string]string{
+		tableAmf3gppRegistration:        "Amf3gppRegistration",
+		tableAmfNon3gppRegistration:     "AmfNon3gppRegistration",
+		tableSmfRegistration:            "SmfRegistration",
+		tableSmsf3gppRegistration:       "Smsf3gppRegistration",
+		tableSmsfNon3gppRegistration:    "SmsfNon3gppRegistration",
+		tableAuthenticationSubscription: "AuthenticationSubscription",
+		tableAuthenticationStatus:       "AuthenticationStatus",
+		tableAuthenticationSoR:          "AuthenticationSoR",
+		tableAmData:                     "AmData",
+		tableSmfSelectionData:           "SmfSelectionData",
+		tableSmsData:                    "SmsData",
+		tableSmsMngData:                 "SmsMngData",
+		tableTraceData:                  "TraceData",
+		tableSharedData:                 "SharedData",
+		tableOdbData:                    "OdbData",
+		tableEeProfileData:              "EeProfileData",
+		tableOperatorSpecificData:       "OperatorSpecificData",
+		tablePpData:                     "PpData",
+		tableBdtData:                    "BdtData",
+		tablePlmnUePolicySet:            "PlmnUePolicySet",
+		tableSponsorConnectivityData:    "SponsorConnectivityData",
+		tableUeAmPolicyData:             "UeAmPolicyData",
+		tableUeSmPolicyData:             "UeSmPolicyData",
+		tableUeOperatorSpecificData:     "UeOperatorSpecificData",
+		tableUsageMonData:               "UsageMonData",
+		tableUePolicySet:                "UePolicySet",
+		tableInfluenceData:              "InfluenceData",
+		tablePfd:                        "Pfd",
+		tableSmData:                     "SmData",
+		tableIdentityData:               "IdentityData",
+	}
+	for table, resource := range resources {
+		first, second := dbtest.SeedDocuments(resource)
+		query := "INSERT INTO " + pgx.Identifier{table}.Sanitize() + " (doc) VALUES ($1)"
+		for _, doc := range []db.Document{second, first} {
+			_, err := store.pool.Exec(t.Context(), query, doc)
+			require.NoError(t, err)
+		}
+		if table == tableUsageMonData {
+			for _, field := range []string{"limitId", "usageMonId"} {
+				first[field] = "different"
+				_, err := store.pool.Exec(t.Context(), query, first)
+				require.ErrorIs(t, dbError(err), db.ErrAlreadyExists, field)
+				first[field] = "contract-seed"
+			}
+		} else if table != tableSmData && table != tableIdentityData {
+			_, err := store.pool.Exec(t.Context(), query, first)
+			require.ErrorIs(t, dbError(err), db.ErrAlreadyExists, table)
+		}
 	}
 	dbtest.RunUdrSuite(t, store)
+	for table, resource := range resources {
+		var count int
+		err := store.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{table}.Sanitize()+
+			" WHERE doc->>'marker' = $1", "second-"+resource).Scan(&count)
+		require.NoError(t, err)
+		require.Equal(t, 1, count, resource)
+	}
 }
 
 func TestPostgresqlWrites(t *testing.T) {
@@ -198,4 +230,21 @@ func TestPostgresqlSchemaVersion(t *testing.T) {
 	other, err := NewUdr(ctx, &factory.Postgresql{Dsn: os.Getenv("POSTGRESQL_DSN"), Schema: store.schema})
 	require.ErrorContains(t, err, "schema version 2")
 	require.Nil(t, other)
+}
+
+func TestPostgresqlCloseDeadline(t *testing.T) {
+	store := newTestStore(t)
+	conn, err := store.pool.Acquire(t.Context())
+	require.NoError(t, err)
+	defer conn.Release()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- store.Close(ctx) }()
+	select {
+	case err = <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(2 * time.Second):
+		t.Fatal("pool close exceeded the caller's deadline")
+	}
 }

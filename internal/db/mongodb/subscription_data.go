@@ -22,7 +22,7 @@ func (u *udrMongo) PutAmf3gppRegistration(ctx context.Context, ueId string, data
 func (u *udrMongo) PatchAmf3gppRegistration(
 	ctx context.Context, ueId string, patch []models.PatchItem,
 ) (db.Document, db.Document, error) {
-	return patchOne(collAmf3gppRegistration, bson.M{"ueId": ueId}, patch)
+	return u.patchOne(ctx, collAmf3gppRegistration, ueId, patch)
 }
 
 func (u *udrMongo) GetAmfNon3gppRegistration(ctx context.Context, ueId string) (db.Document, error) {
@@ -37,7 +37,7 @@ func (u *udrMongo) PutAmfNon3gppRegistration(ctx context.Context, ueId string, d
 func (u *udrMongo) PatchAmfNon3gppRegistration(
 	ctx context.Context, ueId string, patch []models.PatchItem,
 ) (db.Document, db.Document, error) {
-	return patchOne(collAmfNon3gppRegistration, bson.M{"ueId": ueId}, patch)
+	return u.patchOne(ctx, collAmfNon3gppRegistration, ueId, patch)
 }
 
 func (u *udrMongo) GetSmfRegistration(ctx context.Context, ueId string, pduSessionId int32) (db.Document, error) {
@@ -87,7 +87,7 @@ func (u *udrMongo) GetAuthenticationSubscription(ctx context.Context, ueId strin
 func (u *udrMongo) PatchAuthenticationSubscription(
 	ctx context.Context, ueId string, patch []models.PatchItem,
 ) (db.Document, db.Document, error) {
-	return patchOne(collAuthenticationSubscription, bson.M{"ueId": ueId}, patch)
+	return u.patchOne(ctx, collAuthenticationSubscription, ueId, patch)
 }
 
 func (u *udrMongo) GetAuthenticationStatus(ctx context.Context, ueId string) (db.Document, error) {
@@ -147,7 +147,7 @@ func (u *udrMongo) GetOperatorSpecificData(ctx context.Context, ueId string) (db
 func (u *udrMongo) PatchOperatorSpecificData(
 	ctx context.Context, ueId string, patch []models.PatchItem,
 ) (db.Document, db.Document, error) {
-	return patchOne(collOperatorSpecificData, bson.M{"ueId": ueId}, patch)
+	return u.patchOne(ctx, collOperatorSpecificData, ueId, patch)
 }
 
 func (u *udrMongo) GetPpData(ctx context.Context, ueId string) (db.Document, error) {
@@ -157,5 +157,5 @@ func (u *udrMongo) GetPpData(ctx context.Context, ueId string) (db.Document, err
 func (u *udrMongo) PatchPpData(
 	ctx context.Context, ueId string, patch []models.PatchItem,
 ) (db.Document, db.Document, error) {
-	return patchOne(collPpData, bson.M{"ueId": ueId}, patch)
+	return u.patchOne(ctx, collPpData, ueId, patch)
 }

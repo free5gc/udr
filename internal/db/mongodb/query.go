@@ -48,6 +48,9 @@ func (u *udrMongo) GetUsageMonDataByLimitId(ctx context.Context, ueId, limitId s
 }
 
 func (u *udrMongo) MergePatchUsageMonData(ctx context.Context, ueId, limitId string, patch db.Document) error {
+	if err := db.ValidateUsageMonPatch(ueId, limitId, patch); err != nil {
+		return err
+	}
 	return mongoapi.RestfulAPIMergePatch(collUsageMonData, bson.M{"ueId": ueId, "limitId": limitId}, patch)
 }
 

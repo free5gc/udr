@@ -11,7 +11,7 @@ import (
 // UdrDbOperation owns database operations; HTTP errors and notifications remain in the processor.
 // Get methods return ErrNotFound for a missing document. Lists preserve empty results.
 // Delete is idempotent. Put retains existing fields and reports existence where callers need it.
-// Phase one retains legacy patch semantics and does not guarantee cancellation or atomic writes.
+// Subscription JSON Patch must preserve the lookup key and persist removed fields as absent.
 type UdrDbOperation interface {
 	UdrSubscriptionDataOperation
 	UdrPolicyDataOperation

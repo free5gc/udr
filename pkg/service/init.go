@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
@@ -63,9 +64,7 @@ func NewApp(ctx context.Context, cfg *factory.Config, tlsKeyLogPath string) (*Ud
 	initialized := false
 	defer func() {
 		if !initialized {
-			if closeErr := database.Close(context.Background()); closeErr != nil {
-				logger.InitLog.Errorf("Close DB: %v", closeErr)
-			}
+			closeDatabase(database)
 		}
 	}()
 	udr_context.Init()
@@ -215,12 +214,16 @@ func (a *UdrApp) deregisterFromNrf() {
 	logger.InitLog.Infof("Deregister from NRF successfully")
 }
 
+func closeDatabase(database db.UdrDbOperation) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := database.Close(ctx); err != nil {
+		logger.InitLog.Errorf("Close DB: %v", err)
+	}
+}
+
 func (a *UdrApp) Start() {
-	defer func() {
-		if err := a.database.Close(context.Background()); err != nil {
-			logger.InitLog.Errorf("Close DB: %v", err)
-		}
-	}()
+	defer closeDatabase(a.database)
 	err := a.registerToNrf(a.ctx)
 	registered := err == nil
 	if err != nil {

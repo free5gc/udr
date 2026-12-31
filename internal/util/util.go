@@ -3,6 +3,7 @@ package util
 import (
 	"net/http"
 
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 )
 
@@ -66,4 +67,10 @@ func ProblemDetailsUpspecified(detail string) *models.ProblemDetails {
 		Cause:  "UNSPECIFIED",
 		Detail: detail,
 	}
+}
+
+func ProblemDetailsKeyChange(pointer string) *models.ProblemDetails {
+	pd := openapi.ProblemDetailsForbidden("Resource identity cannot be changed", "MODIFICATION_NOT_ALLOWED")
+	pd.InvalidParams = []models.InvalidParam{{Param: pointer}}
+	return pd
 }

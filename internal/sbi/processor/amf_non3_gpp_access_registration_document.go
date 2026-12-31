@@ -27,9 +27,7 @@ func (p *Processor) AmfContextNon3gppProcedure(
 	var origValue, newValue map[string]interface{}
 	if origValue, newValue, err = p.db.PatchAmfNon3gppRegistration(c.Request.Context(), ueId, patchItem); err != nil {
 		logger.DataRepoLog.Errorf("AmfContextNon3gppProcedure err: %+v", err)
-		pd := util.ProblemDetailsSystemFailure(err.Error())
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-		c.JSON(int(pd.Status), pd)
+		subscriptionPatchError(c, err)
 		return
 	}
 	PreHandleOnDataChangeNotify(ueId, CurrentResourceUri, patchItem, origValue, newValue)

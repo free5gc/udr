@@ -70,7 +70,7 @@ func (s *Server) Shutdown() {
 }
 
 func (s *Server) shutdownHttpServer() {
-	const shutdownTimeout time.Duration = 2 * time.Second
+	const shutdownTimeout time.Duration = 5 * time.Second
 
 	if s.httpServer == nil {
 		return

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -94,13 +93,11 @@ func (u *udrPostgres) deleteOne(ctx context.Context, table, where string, args .
 	return dbError(err)
 }
 
-// changeOne locks a snapshot and applies the legacy $set of the modified document.
-// Top-level fields removed by a JSON/merge patch therefore remain in storage.
+// Keep validation and replacement inside the row lock.
 func (u *udrPostgres) changeOne(
-	ctx context.Context, table, where string, change func([]byte) ([]byte, error), args ...interface{},
+	ctx context.Context, table, where string, replace bool, change func([]byte) ([]byte, error), args ...interface{},
 ) (db.Document, db.Document, error) {
 	var original, updated db.Document
-	var readErr error
 	err := pgx.BeginFunc(ctx, u.pool, func(tx pgx.Tx) error {
 		var id int64
 		var data []byte
@@ -116,29 +113,23 @@ func (u *udrPostgres) changeOne(
 		if changeErr != nil {
 			return changeErr
 		}
-		// Reject non-object patch results, like mongoapi's map unmarshal.
-		var object db.Document
-		if decodeErr := json.Unmarshal(modified, &object); decodeErr != nil || object == nil {
-			return fmt.Errorf("patch result must be an object")
+		if decodeErr := json.Unmarshal(modified, &updated); decodeErr != nil || updated == nil {
+			return db.ErrInvalidPatch
 		}
-		if _, updateErr := tx.Exec(ctx, "UPDATE "+name+
-			" SET doc = doc || $1::jsonb WHERE id = $2", modified, id); updateErr != nil {
-			return updateErr
+		if updated["ueId"] != original["ueId"] {
+			return db.ErrKeyChange
 		}
-		// Mongo's patch wrapper reads again using the original lookup key. If
-		// a patch changes that key, the write still succeeds but the read misses.
-		readErr = tx.QueryRow(ctx, "SELECT doc - '_id' FROM "+name+
-			" WHERE "+where+" ORDER BY id LIMIT 1", args...).Scan(&data)
-		if errors.Is(readErr, pgx.ErrNoRows) {
-			return nil
+		// JSON Patch replaces the complete result, including top-level removals.
+		// Policy merge patches retain the adapter's existing $set behavior.
+		value := "$1::jsonb"
+		if !replace {
+			value = "doc || $1::jsonb"
 		}
-		if readErr != nil {
-			return readErr
-		}
-		return json.Unmarshal(data, &updated)
+		_, updateErr := tx.Exec(ctx, "UPDATE "+name+" SET doc = "+value+" WHERE id = $2", modified, id)
+		return updateErr
 	})
 	if err != nil {
 		return original, nil, dbError(err)
 	}
-	return original, updated, dbError(readErr)
+	return original, updated, nil
 }

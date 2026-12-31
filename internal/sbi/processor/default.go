@@ -50,13 +50,14 @@ func (p *Processor) PutApplicationDataIndividualPfdToDBProcedure(
 	c *gin.Context, appID string, pfdDataForApp *models.Udr_DR_PfdDataForAppExt,
 ) {
 	data := util.ToDocument(*pfdDataForApp)
+	data["applicationId"] = appID
 
 	existed, err := p.db.PutPfd(c.Request.Context(), appID, data)
 	if err != nil {
 		logger.DataRepoLog.Errorf("putApplicationDataIndividualPfdToDB err: %+v", err)
-		statusCode := http.StatusInternalServerError
-		c.Set(sbi.IN_PB_DETAILS_CTX_STR, http.StatusText(statusCode))
-		c.JSON(statusCode, nil)
+		pd := util.ProblemDetailsSystemFailure("Failed to store PFD data")
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		util.GinProblemJson(c, pd)
 		return
 	}
 
@@ -64,6 +65,8 @@ func (p *Processor) PutApplicationDataIndividualPfdToDBProcedure(
 		c.JSON(http.StatusOK, data)
 		return
 	}
+	c.Header("Location", udr_context.GetSelf().GetIPv4GroupUri(udr_context.NUDR_DR)+
+		"/application-data/pfds/"+url.PathEscape(appID))
 	c.JSON(http.StatusCreated, data)
 }
 

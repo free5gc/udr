@@ -11,8 +11,34 @@ import (
 	"github.com/free5gc/udr/internal/db"
 )
 
-// RunUdrSuite expects a fresh store with one record per resource, keyed by
-// "contract-seed" (PDU session 1), marker="original", retained="keep".
+// SeedDocuments gives each resource a distinct marker. Compound keys share
+// the UE so a query that ignores the other key cannot pass by accident.
+func SeedDocuments(resource string) (db.Document, db.Document) {
+	first := db.Document{
+		"ueId": "contract-seed", "servingPlmnId": "contract-seed", "pduSessionId": int32(1),
+		"sharedDataId": "contract-seed", "bdtReferenceId": "contract-seed", "plmnId": "contract-seed",
+		"sponsorId": "contract-seed", "usageMonId": "contract-seed", "limitId": "contract-seed",
+		"influenceId": "contract-seed", "applicationId": "contract-seed", "gpsi": "contract-gpsi",
+		"marker": resource, "retained": "keep", "singleNssai": db.Document{"sst": 1, "sd": "ABCDEF"},
+		"dnnConfigurations": db.Document{"internet_example": db.Document{}},
+		"dnn":               "internet", "snssai": db.Document{"sst": 1, "sd": "ABCDEF"},
+		"supi": "contract-supi", "interGroupId": "contract-group",
+	}
+	second := db.Document{
+		"ueId": "second", "servingPlmnId": "second", "pduSessionId": int32(2),
+		"sharedDataId": "second", "bdtReferenceId": "second", "plmnId": "second",
+		"sponsorId": "second", "usageMonId": "second", "limitId": "second",
+		"influenceId": "second", "applicationId": "second", "gpsi": "second-gpsi",
+		"marker": "second-" + resource,
+	}
+	switch resource {
+	case "SmfRegistration", "UsageMonData", "AmData", "SmfSelectionData", "SmsData", "SmsMngData", "TraceData", "SmData":
+		second["ueId"] = first["ueId"]
+	}
+	return first, second
+}
+
+// RunUdrSuite expects a fresh store populated with SeedDocuments.
 // Provisioned SM data additionally has singleNssai={sst:1, sd:"ABCDEF"},
 // dnnConfigurations={"internet_example":{}}. Identity has gpsi="contract-gpsi".
 // Influence data has dnn="internet", snssai={sst:1,sd:"ABCDEF"},
@@ -28,7 +54,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetAmf3gppRegistration(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "Amf3gppRegistration", data["marker"])
 		require.NotContains(t, data, "_id")
 		require.NoError(t, store.PutAmf3gppRegistration(ctx, "contract-seed", db.Document{
 			"ueId":   "contract-seed",
@@ -58,7 +84,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetAmfNon3gppRegistration(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "AmfNon3gppRegistration", data["marker"])
 		require.NotContains(t, data, "_id")
 		require.NoError(t, store.PutAmfNon3gppRegistration(ctx, "contract-seed", db.Document{
 			"ueId":   "contract-seed",
@@ -88,7 +114,10 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetSmfRegistration(ctx, "contract-seed", 1)
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "SmfRegistration", data["marker"])
+		registrations, listErr := store.ListSmfRegistrations(ctx, "contract-seed")
+		require.NoError(t, listErr)
+		require.Len(t, registrations, 2)
 		require.NotContains(t, data, "_id")
 		existed, putErr := store.PutSmfRegistration(ctx, "contract-seed", 1, db.Document{
 			"ueId":         "contract-seed",
@@ -122,7 +151,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetSmsf3gppRegistration(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "Smsf3gppRegistration", data["marker"])
 		require.NotContains(t, data, "_id")
 		require.NoError(t, store.PutSmsf3gppRegistration(ctx, "contract-seed", db.Document{
 			"ueId":   "contract-seed",
@@ -150,7 +179,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetSmsfNon3gppRegistration(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "SmsfNon3gppRegistration", data["marker"])
 		require.NotContains(t, data, "_id")
 		require.NoError(t, store.PutSmsfNon3gppRegistration(ctx, "contract-seed", db.Document{
 			"ueId":   "contract-seed",
@@ -178,11 +207,11 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetAuthenticationSubscription(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "AuthenticationSubscription", data["marker"])
 		require.NotContains(t, data, "_id")
 		original, updated, err := store.PatchAuthenticationSubscription(ctx, "contract-seed", patch)
 		require.NoError(t, err)
-		require.Equal(t, "original", original["marker"])
+		require.Equal(t, "AuthenticationSubscription", original["marker"])
 		require.Equal(t, "patched", updated["marker"])
 		_, _, err = store.PatchAuthenticationSubscription(ctx, "absent", patch)
 		require.ErrorIs(t, err, db.ErrNotFound)
@@ -193,7 +222,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetAuthenticationStatus(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "AuthenticationStatus", data["marker"])
 		require.NotContains(t, data, "_id")
 		require.NoError(t, store.PutAuthenticationStatus(ctx, "contract-seed", db.Document{
 			"ueId":   "contract-seed",
@@ -217,7 +246,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetAuthenticationSoR(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "AuthenticationSoR", data["marker"])
 		require.NotContains(t, data, "_id")
 		require.NoError(t, store.PutAuthenticationSoR(ctx, "contract-seed", db.Document{
 			"ueId":   "contract-seed",
@@ -241,7 +270,10 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetAmData(ctx, "contract-seed", "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "AmData", data["marker"])
+		data, err = store.GetAmData(ctx, "contract-seed", "second")
+		require.NoError(t, err)
+		require.Equal(t, "second-AmData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("SmfSelectionData", func(t *testing.T) {
@@ -250,7 +282,10 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetSmfSelectionData(ctx, "contract-seed", "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "SmfSelectionData", data["marker"])
+		data, err = store.GetSmfSelectionData(ctx, "contract-seed", "second")
+		require.NoError(t, err)
+		require.Equal(t, "second-SmfSelectionData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("SmsData", func(t *testing.T) {
@@ -259,7 +294,10 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetSmsData(ctx, "contract-seed", "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "SmsData", data["marker"])
+		data, err = store.GetSmsData(ctx, "contract-seed", "second")
+		require.NoError(t, err)
+		require.Equal(t, "second-SmsData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("SmsMngData", func(t *testing.T) {
@@ -268,7 +306,10 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetSmsMngData(ctx, "contract-seed", "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "SmsMngData", data["marker"])
+		data, err = store.GetSmsMngData(ctx, "contract-seed", "second")
+		require.NoError(t, err)
+		require.Equal(t, "second-SmsMngData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("TraceData", func(t *testing.T) {
@@ -277,7 +318,10 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetTraceData(ctx, "contract-seed", "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "TraceData", data["marker"])
+		data, err = store.GetTraceData(ctx, "contract-seed", "second")
+		require.NoError(t, err)
+		require.Equal(t, "second-TraceData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("SharedData", func(t *testing.T) {
@@ -286,7 +330,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetSharedData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "SharedData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("OdbData", func(t *testing.T) {
@@ -295,7 +339,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetOdbData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "OdbData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("EeProfileData", func(t *testing.T) {
@@ -304,7 +348,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetEeProfileData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "EeProfileData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("OperatorSpecificData", func(t *testing.T) {
@@ -313,11 +357,11 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetOperatorSpecificData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "OperatorSpecificData", data["marker"])
 		require.NotContains(t, data, "_id")
 		original, updated, err := store.PatchOperatorSpecificData(ctx, "contract-seed", patch)
 		require.NoError(t, err)
-		require.Equal(t, "original", original["marker"])
+		require.Equal(t, "OperatorSpecificData", original["marker"])
 		require.Equal(t, "patched", updated["marker"])
 		_, _, err = store.PatchOperatorSpecificData(ctx, "absent", patch)
 		require.ErrorIs(t, err, db.ErrNotFound)
@@ -328,11 +372,11 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetPpData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "PpData", data["marker"])
 		require.NotContains(t, data, "_id")
 		original, updated, err := store.PatchPpData(ctx, "contract-seed", patch)
 		require.NoError(t, err)
-		require.Equal(t, "original", original["marker"])
+		require.Equal(t, "PpData", original["marker"])
 		require.Equal(t, "patched", updated["marker"])
 		_, _, err = store.PatchPpData(ctx, "absent", patch)
 		require.ErrorIs(t, err, db.ErrNotFound)
@@ -343,7 +387,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetBdtData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "BdtData", data["marker"])
 		require.NotContains(t, data, "_id")
 		existed, putErr := store.PutBdtData(ctx, "contract-seed", db.Document{
 			"bdtReferenceId": "contract-seed",
@@ -366,7 +410,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Equal(t, "updated", data["marker"])
 		list, listErr := store.ListBdtData(ctx)
 		require.NoError(t, listErr)
-		require.NotEmpty(t, list)
+		require.Len(t, list, 3)
 		require.NoError(t, store.DeleteBdtData(ctx, "contract-seed"))
 		require.NoError(t, store.DeleteBdtData(ctx, "contract-seed"))
 		_, err = store.GetBdtData(ctx, "contract-seed")
@@ -378,7 +422,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetPlmnUePolicySet(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "PlmnUePolicySet", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("SponsorConnectivityData", func(t *testing.T) {
@@ -387,7 +431,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetSponsorConnectivityData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "SponsorConnectivityData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("UeAmPolicyData", func(t *testing.T) {
@@ -396,7 +440,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetUeAmPolicyData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "UeAmPolicyData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("UeSmPolicyData", func(t *testing.T) {
@@ -405,7 +449,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetUeSmPolicyData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "UeSmPolicyData", data["marker"])
 		require.NotContains(t, data, "_id")
 	})
 	t.Run("UeOperatorSpecificData", func(t *testing.T) {
@@ -414,7 +458,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetUeOperatorSpecificData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "UeOperatorSpecificData", data["marker"])
 		require.NotContains(t, data, "_id")
 		require.NoError(t, store.PutUeOperatorSpecificData(ctx, "contract-seed", db.Document{
 			"ueId":   "contract-seed",
@@ -438,7 +482,10 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetUsageMonData(ctx, "contract-seed", "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "UsageMonData", data["marker"])
+		limits, listErr := store.ListUsageMonData(ctx, "contract-seed")
+		require.NoError(t, listErr)
+		require.Len(t, limits, 2)
 		require.NotContains(t, data, "_id")
 		require.NoError(t, store.PutUsageMonData(ctx, "contract-seed", "contract-seed", db.Document{
 			"ueId":       "contract-seed",
@@ -468,7 +515,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetUePolicySet(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "UePolicySet", data["marker"])
 		require.NotContains(t, data, "_id")
 		existed, putErr := store.PutUePolicySet(ctx, "contract-seed", db.Document{
 			"ueId":   "contract-seed",
@@ -500,7 +547,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetInfluenceData(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "InfluenceData", data["marker"])
 		require.NotContains(t, data, "_id")
 		existed, putErr := store.PutInfluenceData(ctx, "contract-seed", db.Document{
 			"influenceId": "contract-seed",
@@ -532,7 +579,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Nil(t, data)
 		data, err = store.GetPfd(ctx, "contract-seed")
 		require.NoError(t, err)
-		require.Equal(t, "original", data["marker"])
+		require.Equal(t, "Pfd", data["marker"])
 		require.NotContains(t, data, "_id")
 		existed, putErr := store.PutPfd(ctx, "contract-seed", db.Document{
 			"applicationId": "contract-seed",
@@ -555,21 +602,24 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.Equal(t, "updated", data["marker"])
 		list, listErr := store.ListPfds(ctx)
 		require.NoError(t, listErr)
-		require.NotEmpty(t, list)
+		require.Len(t, list, 3)
 		require.NoError(t, store.DeletePfd(ctx, "contract-seed"))
 		require.NoError(t, store.DeletePfd(ctx, "contract-seed"))
 		_, err = store.GetPfd(ctx, "contract-seed")
 		require.ErrorIs(t, err, db.ErrNotFound)
 	})
 
-	t.Run("patch removal compatibility", func(t *testing.T) {
+	t.Run("patch removal", func(t *testing.T) {
 		require.NoError(t, store.PutAmf3gppRegistration(ctx, "remove-ue", db.Document{
 			"ueId": "remove-ue", "retained": "keep",
 		}))
 		_, updated, err := store.PatchAmf3gppRegistration(ctx, "remove-ue",
 			[]models.PatchItem{{Op: models.PatchOperation_REMOVE, Path: "/retained"}})
 		require.NoError(t, err)
-		require.Equal(t, "keep", updated["retained"])
+		require.NotContains(t, updated, "retained")
+		stored, err := store.GetAmf3gppRegistration(ctx, "remove-ue")
+		require.NoError(t, err)
+		require.NotContains(t, stored, "retained")
 		_, err = store.PutUePolicySet(ctx, "remove-ue", db.Document{"ueId": "remove-ue", "retained": "keep"})
 		require.NoError(t, err)
 		require.NoError(t, store.MergePatchUePolicySet(ctx, "remove-ue", db.Document{"retained": nil}))
@@ -582,12 +632,15 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.NoError(t, store.PutAmf3gppRegistration(ctx, "key-before", db.Document{"ueId": "key-before"}))
 		original, updated, err := store.PatchAmf3gppRegistration(ctx, "key-before",
 			[]models.PatchItem{{Op: models.PatchOperation_REPLACE, Path: "/ueId", Value: "key-after"}})
-		require.ErrorIs(t, err, db.ErrNotFound)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, db.ErrNotFound)
 		require.Equal(t, "key-before", original["ueId"])
 		require.Nil(t, updated)
-		data, err := store.GetAmf3gppRegistration(ctx, "key-after")
+		data, err := store.GetAmf3gppRegistration(ctx, "key-before")
 		require.NoError(t, err)
-		require.Equal(t, "key-after", data["ueId"])
+		require.Equal(t, original, data)
+		_, err = store.GetAmf3gppRegistration(ctx, "key-after")
+		require.ErrorIs(t, err, db.ErrNotFound)
 	})
 	t.Run("missing merge does not upsert", func(t *testing.T) {
 		err := store.MergePatchUePolicySet(ctx, "merge-absent", db.Document{"marker": "missing"})
@@ -653,6 +706,7 @@ func RunUdrSuite(t *testing.T, store db.UdrDbOperation) {
 		require.NoError(t, store.PutUsageMonData(ctx, "usage-ue", "usage-id", db.Document{
 			"ueId": "usage-ue", "usageMonId": "usage-id", "limitId": "limit-id", "marker": "before",
 		}))
+		require.Error(t, store.MergePatchUsageMonData(ctx, "usage-ue", "limit-id", db.Document{"limitId": "other"}))
 		require.NoError(t, store.MergePatchUsageMonData(ctx, "usage-ue", "limit-id", db.Document{"marker": "after"}))
 		data, err := store.GetUsageMonDataByLimitId(ctx, "usage-ue", "limit-id")
 		require.NoError(t, err)
